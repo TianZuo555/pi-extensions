@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@effect/language-service": "^0.87.5",
-    "@effect/tsgo": "^0.56.0",
+    "@effect/tsgo": "^0.73.7",
     "typescript": "^7.0.2"
   },
   "publishConfig": {
