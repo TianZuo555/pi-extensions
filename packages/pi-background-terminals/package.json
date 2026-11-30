@@ -41,7 +41,7 @@
     "test": "node --test --test-concurrency=1 --experimental-strip-types test/"
   },
   "dependencies": {
-    "effect": "4.1.1",
+    "effect": "4.1.7",
     "koffi": "^3.3.5"
   },
   "peerDependencies": {
