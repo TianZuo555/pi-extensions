@@ -14,6 +14,10 @@
 //
 // The extension also records the pi session of each Rex pane, so a shell hook
 // can resume pi in that pane after a Rex restart. See `lib/resume.ts`.
+//
+// In a linked git worktree, the extension also copies missing `.pi`, `.env*`,
+// and configured extra ignored/untracked files from the main worktree on
+// `session_start`. See `lib/worktree-sync.ts`.
 
 import type {
   AgentEndEvent,
@@ -26,6 +30,7 @@ import { AUTO_NAME_INSTRUCTION, REX_SECTION } from "./lib/prompt.ts";
 import { registerResume } from "./lib/resume.ts";
 import { stripSessionNaming } from "./lib/rex-output.ts";
 import { rexSetting } from "./lib/settings.ts";
+import { registerWorktreeSync } from "./lib/worktree-sync.ts";
 
 /** Timeout for the naming model call. */
 const NAMING_TIMEOUT_MS = 15000;
@@ -90,6 +95,7 @@ export default function rexExtension(pi: ExtensionAPI): void {
   };
 
   registerResume(pi);
+  registerWorktreeSync(pi);
 
   pi.on("session_start", async (_event, ctx) => {
     context = "";

@@ -2,7 +2,7 @@
 
 Release notes: [changelog](https://github.com/TianZuo555/pi-extensions/blob/main/packages/pi-rex/CHANGELOG.md) · [GitHub releases](https://github.com/TianZuo555/pi-extensions/releases)
 
-The [Rex](https://www.superlogical.com/rex/docs/automate/agent-skill) session-start hook for the [pi coding agent](https://pi.dev). The extension also names the Rex session after the project folder or worktree, names the tab from the first prompt, and resumes pi in each pane after a Rex restart. You install nothing else: the extension also writes the shell hook that resumes pi.
+The [Rex](https://www.superlogical.com/rex/docs/automate/agent-skill) session-start hook for the [pi coding agent](https://pi.dev). The extension also names the Rex session after the project folder or worktree, names the tab from the first prompt, syncs missing local files (`.pi` and `.env*`) into linked git worktrees, and resumes pi in each pane after a Rex restart. You install nothing else: the extension also writes the shell hook that resumes pi.
 
 ```bash
 pi install npm:@tian.zuo/pi-rex
@@ -114,15 +114,28 @@ The hook runs before the first prompt, after the rest of the config is loaded. F
 
 A bash hook runs only in an interactive shell, so a script that sources `.profile` does not start pi.
 
+## Worktree local-file sync
+
+`git worktree add` checks out tracked files only, so local gitignored or untracked files stay in the main checkout. When pi starts in a linked git worktree inside a Rex terminal, the extension fills in missing local files from the main worktree on `session_start`:
+
+- Default paths: `.pi` directories (including nested files and symlinks) and `.env*` files (`.env`, `.env.local`, `.env.development`, `.envrc`, etc., at the repo root or in tracked subdirectories).
+- Directories matching `.env*` (such as a Python virtualenv `.env/`) are skipped by the default rule.
+- Existing files in the linked worktree are never overwritten.
+- Only untracked and gitignored files are synced (`git ls-files --others`), so git-tracked files deleted on the worktree branch are never resurrected.
+- Ignored dependency folders (such as `node_modules/`) are never descended.
+- Add extra repo-relative paths or globs with `rex.worktreeSyncPaths`, or set `rex.worktreeSync` to `false` to disable syncing.
+
 ## Settings
 
 The extension reads the `rex` section of the pi settings file. Add the section to `~/.pi/agent/settings.json`.
 
-| Key                 | Type    | Default           | Description                                                                                                                                |
-| ------------------- | ------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `rex.autoName`      | boolean | `true`            | Name the Rex session after the folder or worktree, and the tab from the first prompt. `false` keeps the Rex names and the Rex naming text. |
-| `rex.resume`        | boolean | `true`            | Save the Pi session for each pane and install the shell hook. `false` disables resume.                                                     |
-| `rex.resumeCommand` | string  | `pi` or `pi-bolt` | Executable for resuming Pi. Use a single command name or path.                                                                             |
+| Key                     | Type     | Default           | Description                                                                                                                                |
+| ----------------------- | -------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rex.autoName`          | boolean  | `true`            | Name the Rex session after the folder or worktree, and the tab from the first prompt. `false` keeps the Rex names and the Rex naming text. |
+| `rex.resume`            | boolean  | `true`            | Save the Pi session for each pane and install the shell hook. `false` disables resume.                                                     |
+| `rex.resumeCommand`     | string   | `pi` or `pi-bolt` | Executable for resuming Pi. Use a single command name or path.                                                                             |
+| `rex.worktreeSync`      | boolean  | `true`            | Copy missing `.pi`, `.env*`, and configured extra local files from the main git worktree on `session_start`. `false` disables syncing.     |
+| `rex.worktreeSyncPaths` | string[] | `[]`              | Extra repo-relative paths or globs (for example `[".dev.vars", "config/local.json", "secrets/"]`) to copy from the main worktree.          |
 
 Example:
 
@@ -130,7 +143,8 @@ Example:
 {
   "rex": {
     "autoName": false,
-    "resume": false
+    "resume": false,
+    "worktreeSyncPaths": [".dev.vars", "config/local.json"]
   }
 }
 ```
@@ -151,6 +165,7 @@ For the boolean settings, only `false` disables the feature.
 - A second interactive fish in the same pane, started while pi runs, also reads the record. It can start a second pi on the same session and remove the record; the next prompt in the first pi writes the record again.
 - When you close a pane while pi runs in it, pi gets SIGHUP and its record stays. The file is small, and Rex never reuses a block ID.
 - A pi started by the fish hook runs inside a prompt event, so Ctrl+Z may not suspend it.
+- Worktree local-file sync runs on `session_start`, after pi has already loaded project-level `.pi/settings.json`. Copied `.env*` files and runtime `.pi/` assets are available immediately, while a newly copied `.pi/settings.json` takes effect after `/reload` or on the next pi start in that worktree.
 
 ## License
 
