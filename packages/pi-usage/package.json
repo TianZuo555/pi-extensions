@@ -54,7 +54,7 @@
   },
   "dependencies": {
     "effect": "4.1.7",
-    "playwriter": "0.12.0"
+    "playwriter": "0.13.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

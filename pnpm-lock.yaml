@@ -376,8 +376,8 @@ importers:
         specifier: 4.1.7
         version: 4.1.7
       playwriter:
-        specifier: 0.12.0
-        version: 0.12.0(@types/node@26.6.11)
+        specifier: 0.13.0
+        version: 0.13.0(@types/node@26.6.11)
     devDependencies:
       '@effect/language-service':
         specifier: ^0.87.5
@@ -2359,8 +2359,8 @@ packages:
     resolution: {integrity: sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ==}
     engines: {node: '>=16.20.0'}
 
-  playwriter@0.12.0:
-    resolution: {integrity: sha512-j50QnyWA75jksPcGDUi8mJTu//Ffl+RgWAWIq8F+jL51QtF9a1J0JzuiIhU3mXJYS5glv6X+g8cLv3kXqjyNsA==}
+  playwriter@0.13.0:
+    resolution: {integrity: sha512-Ytfsm3q+OkOv9ukG0v+cQSkxtdvDDEHJBOxmcwfhvprYITXqGfmLirjP2M6mCZn11rkABN3CWiWf7qOiLRBZiA==}
     hasBin: true
 
   posthtml-parser@0.11.0:
@@ -4567,7 +4567,7 @@ snapshots:
 
   pkce-challenge@5.0.1: {}
 
-  playwriter@0.12.0(@types/node@26.6.11):
+  playwriter@0.13.0(@types/node@26.6.11):
     dependencies:
       '@hono/node-server': 2.1.11(hono@4.13.22)
       '@hono/node-ws': 1.3.1(@hono/node-server@2.1.11(hono@4.13.22))(hono@4.13.22)
