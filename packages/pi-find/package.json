@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "effect": "4.1.7",
-    "minimatch": "^11.0.9"
+    "minimatch": "^11.0.10"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
