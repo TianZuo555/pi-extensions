@@ -44,9 +44,18 @@ export interface WorktreeSyncResult {
 
 interface CompiledPattern {
   readonly pattern: string;
-  readonly isGlob: boolean;
   readonly regex?: RegExp;
   readonly prefix?: string;
+  readonly maxDepth?: number;
+}
+
+type SyncMode = "pi" | "env" | "explicit";
+
+interface CopyContext extends LinkedWorktree {
+  readonly tracked: ReadonlySet<string>;
+  readonly trackedParents: ReadonlySet<string>;
+  readonly pathKey: (relativePath: string) => string;
+  readonly copied: string[];
 }
 
 function lstatSafe(filePath: string): Stats | undefined {
@@ -67,7 +76,7 @@ function realPathSafe(targetPath: string): string {
 
 function isInside(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function samePath(left: string, right: string): boolean {
@@ -199,23 +208,22 @@ function compileExtraPatterns(extraPaths: readonly string[]): CompiledPattern[] 
     if (hasGlobChars(pattern)) {
       compiled.push({
         pattern,
-        isGlob: true,
         regex: globToRegExp(pattern),
         prefix: literalDirPrefix(pattern),
+        maxDepth: pattern.includes("**") ? undefined : pattern.split("/").length,
       });
     } else {
-      compiled.push({ pattern, isGlob: false });
+      compiled.push({ pattern });
     }
   }
   return compiled;
 }
 
 function matchesCompiled(candidate: string, rule: CompiledPattern): boolean {
-  if (!rule.isGlob) {
+  const { regex } = rule;
+  if (!regex) {
     return candidate === rule.pattern || candidate.startsWith(`${rule.pattern}/`);
   }
-  const regex = rule.regex;
-  if (!regex) return false;
   if (regex.test(candidate)) return true;
   let slash = candidate.lastIndexOf("/");
   while (slash > 0) {
@@ -236,11 +244,7 @@ function isUnderAnyDir(candidate: string, dirs: ReadonlySet<string>): boolean {
 }
 
 function parseNulList(stdout: string): string[] {
-  if (!stdout) return [];
-  return stdout
-    .split("\0")
-    .filter((entry) => entry.length > 0)
-    .map((entry) => entry.replace(/\\/g, "/"));
+  return stdout.split("\0").filter((entry) => entry.length > 0);
 }
 
 function readdirSafe(dirPath: string): Dirent[] | undefined {
@@ -251,81 +255,113 @@ function readdirSafe(dirPath: string): Dirent[] | undefined {
   }
 }
 
-function walkRelativePaths(root: string, startRel: string, acc: string[] = []): string[] {
-  const abs = path.join(root, ...startRel.split("/"));
-  const stat = lstatSafe(abs);
-  if (!stat) return acc;
-  acc.push(startRel);
-  if (!stat.isDirectory()) return acc;
-  const entries = readdirSafe(abs);
-  if (!entries) return acc;
-  entries.sort((a, b) => a.name.localeCompare(b.name));
-  for (const entry of entries) {
-    if (entry.name === ".git") continue;
-    walkRelativePaths(root, `${startRel}/${entry.name}`, acc);
-  }
-  return acc;
+function safeSegments(relativePath: string): string[] | undefined {
+  const segments = relativePath.split("/");
+  const invalid = segments.some(
+    (segment) =>
+      !segment ||
+      segment === "." ||
+      segment === ".." ||
+      segment.toLowerCase() === ".git" ||
+      (process.platform === "win32" && /[\\:]/.test(segment)),
+  );
+  return invalid ? undefined : segments;
 }
 
-function copyEntryIfMissing(
-  mainRoot: string,
-  worktreeRoot: string,
-  relativePath: string,
-  filesOnly: boolean,
-  copied: string[],
-): void {
-  const segments = relativePath.split("/");
-  if (
-    segments.some(
-      (segment) => segment === "" || segment === "." || segment === ".." || segment === ".git",
-    )
-  ) {
-    return;
+// Roots are canonical. Check each existing component before using it as a
+// parent. lstat also rejects dangling symlinks and Windows directory junctions.
+function hasSafeParents(root: string, segments: readonly string[], create = false): boolean {
+  try {
+    let parent = root;
+    for (const segment of segments) {
+      const next = path.join(parent, segment);
+      let stat = lstatSync(next, { throwIfNoEntry: false });
+      if (!stat && create) {
+        if (!isInside(root, realpathSync.native(parent))) return false;
+        try {
+          mkdirSync(next);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+        stat = lstatSync(next, { throwIfNoEntry: false });
+      }
+      if (!stat?.isDirectory()) return false;
+      parent = next;
+    }
+    return isInside(root, realpathSync.native(parent));
+  } catch {
+    return false;
   }
-  const src = path.join(mainRoot, ...segments);
-  const dst = path.join(worktreeRoot, ...segments);
-  if (!isInside(mainRoot, src) || !isInside(worktreeRoot, dst)) return;
+}
 
+function* walkGlobTargets(
+  root: string,
+  relativePath: string,
+  rule: CompiledPattern,
+): Generator<string> {
+  const segments = safeSegments(relativePath);
+  if (!segments) return;
+  const matches = matchesCompiled(relativePath, rule);
+  if (!matches && rule.maxDepth !== undefined && segments.length >= rule.maxDepth) return;
+  if (!hasSafeParents(root, segments.slice(0, -1))) return;
+  const source = path.join(root, ...segments);
+  const stat = lstatSafe(source);
+  if (!stat) return;
+  if (matches) {
+    yield relativePath;
+    return; // Copying the matched directory will visit its children.
+  }
+  if (!stat.isDirectory()) return;
+  for (const entry of readdirSafe(source) ?? []) {
+    yield* walkGlobTargets(root, `${relativePath}/${entry.name}`, rule);
+  }
+}
+
+function copyEntryIfMissing(context: CopyContext, relativePath: string, mode: SyncMode): void {
+  const { mainRoot, worktreeRoot, tracked, trackedParents, pathKey, copied } = context;
+  const key = pathKey(relativePath);
+  if (isUnderAnyDir(key, tracked)) return;
+
+  const segments = safeSegments(relativePath);
+  if (!segments) return;
+  const parents = segments.slice(0, -1);
+  if (mode !== "explicit" && pathKey(parents.join("/")).split("/").includes("node_modules")) return;
+  if (!hasSafeParents(mainRoot, parents)) return;
+
+  const src = path.join(mainRoot, ...segments);
   const srcStat = lstatSafe(src);
   if (!srcStat) return;
 
-  if (srcStat.isSymbolicLink()) {
-    if (lstatSafe(dst)) return;
-    try {
-      mkdirSync(path.dirname(dst), { recursive: true });
-      symlinkSync(readlinkSync(src), dst);
-      copied.push(relativePath);
-    } catch {
-      // Best-effort copy: ignore symlink permission errors or concurrent creation.
-    }
-    return;
-  }
-
-  if (srcStat.isFile()) {
-    if (lstatSafe(dst)) return;
-    try {
-      mkdirSync(path.dirname(dst), { recursive: true });
-      // COPYFILE_EXCL ensures concurrent starts never overwrite an existing file.
-      copyFileSync(src, dst, fsConstants.COPYFILE_EXCL);
-      copied.push(relativePath);
-    } catch {
-      // Ignore EEXIST races or unreadable source files so startup never fails.
-    }
-    return;
-  }
-
+  const dst = path.join(worktreeRoot, ...segments);
   if (srcStat.isDirectory()) {
-    // `.env*` default rule skips directories so a `.env/` virtualenv is never copied.
-    if (filesOnly) return;
+    if (mode === "env") return;
+    if (mode === "pi" && pathKey(path.posix.basename(relativePath)) === "node_modules") return;
     const dstStat = lstatSafe(dst);
     if (dstStat && !dstStat.isDirectory()) return;
     const entries = readdirSafe(src);
     if (!entries) return;
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (entry.name === ".git") continue;
-      copyEntryIfMissing(mainRoot, worktreeRoot, `${relativePath}/${entry.name}`, false, copied);
+      copyEntryIfMissing(context, `${relativePath}/${entry.name}`, mode);
     }
+    return;
+  }
+
+  const isLink = srcStat.isSymbolicLink();
+  if (!isLink && !srcStat.isFile()) return;
+  if (trackedParents.has(key) || !hasSafeParents(worktreeRoot, parents, true)) return;
+  if (lstatSafe(dst)) return;
+
+  try {
+    if (isLink) {
+      symlinkSync(readlinkSync(src), dst);
+    } else {
+      // COPYFILE_EXCL ensures concurrent starts never overwrite an existing file.
+      copyFileSync(src, dst, fsConstants.COPYFILE_EXCL);
+    }
+    copied.push(relativePath);
+  } catch {
+    // Ignore concurrent creation and unreadable source files during startup.
   }
 }
 
@@ -342,33 +378,78 @@ export async function syncWorktreeFiles(
 
   const { mainRoot, worktreeRoot } = worktree;
   const gitOptions = { cwd: mainRoot, timeout };
+  const destinationOptions = { cwd: worktreeRoot, timeout };
+  const copied: string[] = [];
+  const result = { mainRoot, worktreeRoot, copied };
 
-  // Query ignored (with `--directory` so huge ignored folders like node_modules
-  // are never descended) and untracked entries from the main worktree. Because
-  // both queries use `--others`, git-tracked files are never resurrected.
+  // Git can report an ignored directory as a single entry. Expand it only
+  // when a configured rule can match it or when it is a default .pi path.
   let ignoredRaw: string[];
   let untrackedRaw: string[];
+  let context: CopyContext;
   try {
-    const [ignoredResult, untrackedResult] = await Promise.all([
-      input.exec(
-        "git",
-        [
-          "ls-files",
-          "--others",
-          "--ignored",
-          "--exclude-standard",
-          "--directory",
-          "--no-empty-directory",
-          "-z",
-        ],
-        gitOptions,
-      ),
-      input.exec("git", ["ls-files", "--others", "--exclude-standard", "-z"], gitOptions),
-    ]);
+    const [ignoredResult, untrackedResult, trackedResult, stagedDeletions, pathConfig] =
+      await Promise.all([
+        input.exec(
+          "git",
+          [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--no-empty-directory",
+            "-z",
+          ],
+          gitOptions,
+        ),
+        input.exec("git", ["ls-files", "--others", "--exclude-standard", "-z"], gitOptions),
+        input.exec("git", ["ls-files", "--cached", "-z"], destinationOptions),
+        input.exec(
+          "git",
+          ["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z"],
+          destinationOptions,
+        ),
+        input.exec(
+          "git",
+          ["config", "--type=bool", "--get-regexp", "^core\\.(ignorecase|precomposeunicode)$"],
+          destinationOptions,
+        ),
+      ]);
+    if (trackedResult.code !== 0 || stagedDeletions.code !== 0 || pathConfig.code > 1)
+      return result;
     ignoredRaw = ignoredResult.code === 0 ? parseNulList(ignoredResult.stdout) : [];
     untrackedRaw = untrackedResult.code === 0 ? parseNulList(untrackedResult.stdout) : [];
+
+    const config = pathConfig.stdout.split(/\r?\n/);
+    const ignoreCase = config.includes("core.ignorecase true");
+    const precompose = config.includes("core.precomposeunicode true");
+    const pathKey = (relativePath: string): string => {
+      const normalized = precompose ? relativePath.normalize("NFC") : relativePath;
+      return ignoreCase ? normalized.toLowerCase() : normalized;
+    };
+    const tracked = new Set(
+      [...parseNulList(trackedResult.stdout), ...parseNulList(stagedDeletions.stdout)].map(pathKey),
+    );
+    // A local file must not take the place of a missing tracked directory path.
+    const trackedParents = new Set<string>();
+    for (const file of tracked) {
+      let parent = path.posix.dirname(file);
+      while (parent !== "." && !trackedParents.has(parent)) {
+        trackedParents.add(parent);
+        parent = path.posix.dirname(parent);
+      }
+    }
+    context = {
+      mainRoot: realpathSync.native(mainRoot),
+      worktreeRoot: realpathSync.native(worktreeRoot),
+      tracked,
+      trackedParents,
+      pathKey,
+      copied,
+    };
   } catch {
-    return { mainRoot, worktreeRoot, copied: [] };
+    return result;
   }
 
   const ignoredDirs = new Set<string>();
@@ -389,54 +470,44 @@ export async function syncWorktreeFiles(
   }
 
   const extraRules = compileExtraPatterns(input.extraPaths ?? []);
-  // Map of repo-relative path -> filesOnly. `false` wins over `true`.
-  const targets = new Map<string, boolean>();
-  const addTarget = (relPath: string, filesOnly: boolean): void => {
-    const prev = targets.get(relPath);
-    if (prev === undefined || (prev && !filesOnly)) {
-      targets.set(relPath, filesOnly);
-    }
-  };
-
+  const targets = new Map<string, SyncMode>();
   for (const candidate of candidates) {
-    if (!candidate) continue;
-    if (isDefaultPiPath(candidate)) {
-      addTarget(candidate, false);
-      continue;
-    }
     if (extraRules.some((rule) => matchesCompiled(candidate, rule))) {
-      addTarget(candidate, false);
+      targets.set(candidate, "explicit");
+    } else if (isDefaultPiPath(candidate)) {
+      targets.set(candidate, "pi");
+    } else if (isDefaultEnvPath(candidate)) {
+      targets.set(candidate, "env");
+    }
+  }
+
+  for (const rule of extraRules) {
+    if (!rule.regex) {
+      if (isUnderAnyDir(rule.pattern, ignoredDirs)) targets.set(rule.pattern, "explicit");
       continue;
     }
-    if (isDefaultEnvPath(candidate)) {
-      addTarget(candidate, true);
-    }
-  }
-
-  // Handle explicit `extraPaths` that point inside a collapsed ignored directory
-  // (for example `config/local.json` or `config/*.env` when `config/` is ignored).
-  // Git only collapses directories that hold zero tracked files, so every entry
-  // inside them is guaranteed untracked/ignored.
-  for (const rule of extraRules) {
-    if (!rule.isGlob) {
-      if (isUnderAnyDir(rule.pattern, ignoredDirs)) {
-        addTarget(rule.pattern, false);
+    for (const directory of ignoredDirs) {
+      if (matchesCompiled(directory, rule)) continue;
+      const { prefix } = rule;
+      // Start at the deeper path when the ignored directory and prefix overlap.
+      // A leading wildcard can match inside any collapsed ignored directory.
+      let start = directory;
+      if (prefix?.startsWith(`${directory}/`)) {
+        start = prefix;
+      } else if (prefix && !directory.startsWith(`${prefix}/`) && directory !== prefix) {
+        continue;
       }
-    } else if (rule.prefix && isUnderAnyDir(rule.prefix, ignoredDirs)) {
-      for (const relPath of walkRelativePaths(mainRoot, rule.prefix)) {
-        if (matchesCompiled(relPath, rule)) {
-          addTarget(relPath, false);
-        }
+      for (const relativePath of walkGlobTargets(context.mainRoot, start, rule)) {
+        targets.set(relativePath, "explicit");
       }
     }
   }
 
-  const copied: string[] = [];
   const sortedTargets = [...targets.entries()].sort(([a], [b]) => a.localeCompare(b));
-  for (const [relativePath, filesOnly] of sortedTargets) {
-    copyEntryIfMissing(mainRoot, worktreeRoot, relativePath, filesOnly, copied);
+  for (const [relativePath, mode] of sortedTargets) {
+    copyEntryIfMissing(context, relativePath, mode);
   }
-  return { mainRoot, worktreeRoot, copied };
+  return result;
 }
 
 function formatSyncNotice(copied: readonly string[]): string {

@@ -134,6 +134,7 @@ test("syncs ignored and untracked .pi and .env* files from main to linked worktr
   // Ignored `.pi` tree
   write(path.join(main, ".pi/settings.json"), '{"model":"test"}\n');
   write(path.join(main, ".pi/skills/local/SKILL.md"), "# local skill\n");
+  write(path.join(main, ".pi/extensions/node_modules/pkg/index.js"), "dependency\n");
   // Ignored root and monorepo `.env*` files
   write(path.join(main, ".env"), "ROOT=1\n");
   write(path.join(main, ".env.local"), "SECRET=abc\n");
@@ -168,7 +169,15 @@ test("syncs ignored and untracked .pi and .env* files from main to linked worktr
   assert.equal(readFileSync(path.join(worktree, ".env.local"), "utf8"), "SECRET=abc\n");
   assert.equal(readFileSync(path.join(worktree, "apps/web/.env.local"), "utf8"), "WEB=1\n");
   assert.equal(existsSync(path.join(worktree, "node_modules/pkg/.env")), false);
+  assert.equal(existsSync(path.join(worktree, ".pi/extensions/node_modules")), false);
   assert.equal(existsSync(path.join(worktree, ".env.venv")), false);
+
+  const explicit = await syncWorktreeFiles({
+    cwd: worktree,
+    exec: realGitExec,
+    extraPaths: [".pi/extensions/node_modules/pkg/index.js"],
+  });
+  assert.deepEqual(explicit?.copied, [".pi/extensions/node_modules/pkg/index.js"]);
 });
 
 test("never overwrites existing files in the linked worktree and merges partially tracked .pi", async (t) => {
@@ -225,6 +234,42 @@ test("never resurrects a git-tracked file deleted on the linked worktree branch"
   assert.equal(existsSync(path.join(worktree, ".env.example")), false);
 });
 
+test("preserves tracked destination paths when their working copies are deleted", async (t) => {
+  const { main, worktree } = createRepoWithWorktree(t);
+  const deleted = [".env.local", ".env.staged", ".pi/settings.json", ".pi/staged.json"];
+  for (const file of deleted) {
+    write(path.join(main, file), "main config\n");
+    write(path.join(worktree, file), "tracked config\n");
+  }
+  write(path.join(main, ".pi/local.json"), "local config\n");
+  gitSync(worktree, ["add", "-f", ...deleted]);
+  gitSync(worktree, ["commit", "-q", "-m", "track branch config"]);
+  rmSync(path.join(worktree, ".env.local"));
+  rmSync(path.join(worktree, ".pi/settings.json"));
+  gitSync(worktree, ["rm", "-q", ".env.staged", ".pi/staged.json"]);
+  const statusBefore = gitSync(worktree, ["status", "--porcelain"]);
+
+  const result = await syncWorktreeFiles({ cwd: worktree, exec: realGitExec });
+  assert.deepEqual(result?.copied, [".pi/local.json"]);
+  assert.equal(gitSync(worktree, ["status", "--porcelain"]), statusBefore);
+  for (const file of deleted) assert.equal(existsSync(path.join(worktree, file)), false);
+});
+
+test("skips sync when the destination index cannot be read", async (t) => {
+  const { main, worktree } = createRepoWithWorktree(t);
+  write(path.join(main, ".env.local"), "local config\n");
+  const exec: GitExec = (command, args, options) => {
+    if (args[0] === "ls-files" && args.includes("--cached")) {
+      return Promise.resolve({ code: 128, stdout: "" });
+    }
+    return realGitExec(command, args, options);
+  };
+
+  const result = await syncWorktreeFiles({ cwd: worktree, exec });
+  assert.deepEqual(result?.copied, []);
+  assert.equal(existsSync(path.join(worktree, ".env.local")), false);
+});
+
 test("copies configured extraPaths including files and globs inside ignored directories", async (t) => {
   const { main, worktree } = createRepoWithWorktree(t);
 
@@ -247,6 +292,37 @@ test("copies configured extraPaths including files and globs inside ignored dire
     "secrets/cert.pem",
   ]);
   assert.equal(existsSync(path.join(worktree, "config/ignored.txt")), false);
+});
+
+test("expands globs with no prefix or a prefix above a collapsed ignored directory", async (t) => {
+  const { main, worktree } = createRepoWithWorktree(t);
+  write(path.join(main, "config/nested/a.local.json"), "local config\n");
+  write(path.join(main, "apps/web/config/b.secret"), "web config\n");
+  write(path.join(main, "config/unmatched.secret"), "unused config\n");
+
+  const result = await syncWorktreeFiles({
+    cwd: worktree,
+    exec: realGitExec,
+    extraPaths: ["**/*.local.json", "apps/**/*.secret"],
+  });
+  assert.deepEqual(result?.copied, ["apps/web/config/b.secret", "config/nested/a.local.json"]);
+  assert.equal(existsSync(path.join(worktree, "config/unmatched.secret")), false);
+});
+
+test("copies only through real destination directories", posix, async (t) => {
+  const { main, worktree } = createRepoWithWorktree(t);
+  write(path.join(main, "config/aliased/nested/local.json"), "local config\n");
+  write(path.join(main, "config/regular/local.json"), "local config\n");
+  mkdirSync(path.join(worktree, "config/target"), { recursive: true });
+  symlinkSync("target", path.join(worktree, "config/aliased"));
+
+  const result = await syncWorktreeFiles({
+    cwd: worktree,
+    exec: realGitExec,
+    extraPaths: ["config/**/*.json"],
+  });
+  assert.deepEqual(result?.copied, ["config/regular/local.json"]);
+  assert.equal(existsSync(path.join(worktree, "config/target/nested")), false);
 });
 
 test("preserves symlinks inside .pi without following external directories", posix, async (t) => {

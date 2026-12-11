@@ -120,9 +120,9 @@ A bash hook runs only in an interactive shell, so a script that sources `.profil
 
 - Default paths: `.pi` directories (including nested files and symlinks) and `.env*` files (`.env`, `.env.local`, `.env.development`, `.envrc`, etc., at the repo root or in tracked subdirectories).
 - Directories matching `.env*` (such as a Python virtualenv `.env/`) are skipped by the default rule.
-- Existing files in the linked worktree are never overwritten.
-- Only untracked and gitignored files are synced (`git ls-files --others`), so git-tracked files deleted on the worktree branch are never resurrected.
-- Ignored dependency folders (such as `node_modules/`) are never descended.
+- The sync preserves existing files and skips paths with symlinked parent directories.
+- The sync copies untracked and gitignored files from the main checkout. It skips tracked destinations and staged deletions in the linked worktree.
+- Default sync skips `node_modules/` directories. Configured paths and globs can include their contents.
 - Add extra repo-relative paths or globs with `rex.worktreeSyncPaths`, or set `rex.worktreeSync` to `false` to disable syncing.
 
 ## Settings
