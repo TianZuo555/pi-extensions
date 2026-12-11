@@ -418,7 +418,9 @@ export function streamDevin(deps: DevinProviderDeps) {
 
         let continuingChain = false;
         if (continuityChain) {
-          const prefixHash = chainDigest(canonicalMessages(context.messages.slice(0, userBatch.start)));
+          const prefixHash = chainDigest(
+            canonicalMessages(context.messages.slice(0, userBatch.start)),
+          );
           if (chainState?.valid && chainState.hash === prefixHash) {
             // Proven linear extension: devin already holds this exact history
             // server-side — continue the binding and send only the delta.
