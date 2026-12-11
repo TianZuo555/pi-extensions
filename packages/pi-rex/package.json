@@ -1,7 +1,7 @@
 {
   "name": "@tian.zuo/pi-rex",
   "version": "0.5.0",
-  "description": "Tells the pi coding agent that it runs in a Rex terminal, reports prompt activity to Rex, names the Rex session and tab, and moves the agent into a git worktree with one tool.",
+  "description": "Connects the pi coding agent to Rex for prompt activity, session and tab naming, pane moves into git worktrees, and worktree local-file sync.",
   "type": "module",
   "keywords": [
     "pi",

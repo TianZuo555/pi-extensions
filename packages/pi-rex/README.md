@@ -2,12 +2,13 @@
 
 Release notes: [changelog](https://github.com/TianZuo555/pi-extensions/blob/main/packages/pi-rex/CHANGELOG.md) · [GitHub releases](https://github.com/TianZuo555/pi-extensions/releases)
 
-This extension connects the [pi coding agent](https://pi.dev) to [Rex](https://www.superlogical.com/rex/docs/automate/agent-skill). It does four things:
+This extension connects the [pi coding agent](https://pi.dev) to [Rex](https://www.superlogical.com/rex/docs/automate/agent-skill).
 
 - It tells pi that pi runs in a Rex terminal.
 - It gives a name to the Rex session and to the tab.
 - It reports the pi prompt to the Rex activity view.
 - It gives the agent one tool that moves the agent pane into a git worktree.
+- It copies missing local files from the main checkout into linked worktrees.
 
 ## Setup
 
@@ -195,27 +196,39 @@ The old hook and its records can start pi a second time, or open an old session.
 | PowerShell hook | `profile.ps1` in `Documents\PowerShell`, `Documents\WindowsPowerShell`, and the `powershell` config folder | The same block                                                                |
 | Records         | `~/.pi/agent/rex-resume`, below `PI_CODING_AGENT_DIR` when it is set                                       | Always                                                                        |
 
-For each changed hook file, pi shows one notice. A print, JSON, or RPC run changes no file.
+For each changed hook file, pi shows one notice. Legacy hook cleanup runs only in the TUI.
+
+## Worktree local-file sync
+
+When a pi session starts in a linked git worktree inside Rex, the extension copies missing local files from the main checkout. This also runs after a session switch into a linked worktree.
+
+- By default, the sync copies files and symlinks under `.pi` and `.env*` files such as `.env.local` and `.envrc`. The default `.env*` rule skips directories such as a Python virtual environment named `.env/`.
+- The sync preserves existing files and skips paths with symlinked parent directories.
+- The sync copies untracked and gitignored files from the main checkout. It skips tracked destinations and staged deletions in the linked worktree.
+- Default sync skips `node_modules/` directories. Configured paths and globs can include their contents.
 
 ## Settings
 
 The extension reads the `rex` section of the pi settings file. Add the section to `~/.pi/agent/settings.json`.
 
-| Key            | Type    | Default | Description                                                                                      |
-| -------------- | ------- | ------- | ------------------------------------------------------------------------------------------------ |
-| `rex.autoName` | boolean | `true`  | Gives names to the Rex session and the tab. `false` keeps the Rex names and the Rex naming text. |
+| Key                     | Type     | Default | Description                                                                                      |
+| ----------------------- | -------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `rex.autoName`          | boolean  | `true`  | Gives names to the Rex session and the tab. `false` keeps the Rex names and the Rex naming text. |
+| `rex.worktreeSync`      | boolean  | `true`  | Copies missing local files into a linked worktree on session start. `false` stops the sync.      |
+| `rex.worktreeSyncPaths` | string[] | `[]`    | Adds repository-relative paths and globs to the sync.                                            |
 
 Example:
 
 ```json
 {
   "rex": {
-    "autoName": false
+    "autoName": false,
+    "worktreeSyncPaths": [".dev.vars", "config/*.local.json"]
   }
 }
 ```
 
-Only the value `false` stops the feature.
+Only the value `false` disables a boolean setting.
 
 Version 0.5 removes the `rex.resume` and `rex.resumeCommand` settings. The extension ignores them.
 
@@ -229,6 +242,7 @@ Version 0.5 removes the `rex.resume` and `rex.resumeCommand` settings. The exten
 - Only a codemode script can call `rex_worktree_move`. If codemode is off, the agent cannot use the tool. You can type `/rex-worktree-switch <path>` to switch the session without a move of the pane.
 - The tool gives the session name from the worktree. If a session with that name exists, Rex makes a second session with the same name.
 - The command `/rex-worktree-switch` shows in the `/` command list.
+- Pi reads project settings before the sync runs. A newly copied `.pi/settings.json` takes effect after `/reload` or on the next session start in the worktree.
 
 ## License
 
