@@ -248,7 +248,8 @@ export interface DevinRuntimeShape {
   readonly setMode: (
     modeId: string,
   ) => Effect.Effect<void, DevinRuntimeClosedError | DevinSessionError>;
-  readonly reset: Effect.Effect<void, DevinRuntimeClosedError>;
+  /** Drop the session binding; bootstrap=true replays pi context into the next session. */
+  readonly reset: (bootstrap?: boolean) => Effect.Effect<void, DevinRuntimeClosedError>;
   /**
    * Kill the ACP child process and drop all session state while keeping the
    * runtime usable: the extension instance survives pi /new, /resume, and
@@ -1063,14 +1064,15 @@ const makeRuntime = (createClient: DevinClientFactory, options?: DevinRuntimeOpt
           ),
         ),
 
-      reset: ensureOpen.pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            desiredModeId = undefined;
-            dropSession(false);
-          }),
+      reset: (bootstrap = false) =>
+        ensureOpen.pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              desiredModeId = undefined;
+              dropSession(bootstrap);
+            }),
+          ),
         ),
-      ),
 
       suspend: ensureOpen.pipe(
         Effect.andThen(

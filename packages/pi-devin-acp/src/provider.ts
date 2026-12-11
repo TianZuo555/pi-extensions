@@ -11,7 +11,7 @@
  * session/prompt via the runtime's turn controller.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   calculateCost,
   createAssistantMessageEventStream,
@@ -238,17 +238,86 @@ export function promptTransformFromPayloadHook(
   };
 }
 
+/**
+ * Canonical serialization of transcript messages for chain hashing. Text
+ * content only, length-prefixed per field — concatenation-ambiguous inputs
+ * cannot collide. Assistant tool calls and thinking are omitted because
+ * OpenAI-protocol clients do not round-trip them in history; only what the
+ * client can faithfully resend may participate in the chain.
+ */
+function canonicalMessages(messages: unknown[]): string {
+  const parts: string[] = [];
+  for (const raw of messages) {
+    const message = raw as { role?: string; content?: unknown };
+    let text = "";
+    if (typeof message.content === "string") {
+      text = message.content;
+    } else if (Array.isArray(message.content)) {
+      text = (message.content as Array<Record<string, unknown>>)
+        .filter((part) => part?.type === "text" && typeof part.text === "string")
+        .map((part) => part.text as string)
+        .join("");
+    }
+    parts.push(`${message.role ?? "?"}:${text.length}:${text}`);
+  }
+  return parts.join("\u0001");
+}
+
+function chainDigest(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Chain-continuity state (PI_DEVIN_CONTINUITY=chain). The key insight: for
+ * stateless-protocol clients, the conversation content IS the session key —
+ * no client cooperation, user field, or proxy plumbing required. After each
+ * successful turn we record hash(full client messages + the exact assistant
+ * reply we returned). A later request may continue the bound devin session
+ * iff its pre-trailing-batch prefix hashes to that value, which proves the
+ * client did exactly one thing: append our verbatim reply plus a new user
+ * message. Any deviation — new conversation, edited or branched history,
+ * colliding prefixes — falls back to a fresh bootstrapped session, which is
+ * always correct, just sometimes wasteful. Clients that transform history
+ * simply never continue and degrade to stateless operation.
+ */
+interface ChainState {
+  hash: string;
+  /** false once the binding is dropped or a turn fails — never continue onto uncertainty. */
+  valid: boolean;
+}
+
 export function streamDevin(deps: DevinProviderDeps) {
   const { runtime, service, replay } = deps;
+  let chainState: ChainState | undefined;
+  /**
+   * Headless turns serialize unconditionally: the runtime owns a single ACP
+   * binding, so overlapping turns — even of independent conversations —
+   * would supersede and corrupt each other. This is required for basic
+   * correctness of ANY headless deployment, not just chain continuity.
+   */
+  let turnChainTail: Promise<void> = Promise.resolve();
 
   return (
     model: Model<import("@earendil-works/pi-ai").Api>,
     context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
+    /**
+     * Headless-API mode (PI_DEVIN_HEADLESS_API=1/true): collapse each devin
+     * turn into a single self-contained pass — tool executions are narrated
+     * as inline text instead of display-only replay tool calls — and drop
+     * the session binding at turn end so the next request starts a fresh
+     * ACP session with pi context bootstrapped into it. This is the correct
+     * shape for stateless OpenAI-style consumers (proxies, agent harnesses)
+     * that resend full conversation history per request.
+     */
+    const headlessApi = /^(1|true|yes)$/i.test(process.env.PI_DEVIN_HEADLESS_API ?? "");
+    /** Chain continuity (PI_DEVIN_CONTINUITY=chain): reuse the devin session
+     * when the request's history provably extends the previous turn's. */
+    const continuityChain = headlessApi && process.env.PI_DEVIN_CONTINUITY === "chain";
     const stream = createAssistantMessageEventStream();
 
-    (async () => {
+    const runTurn = async () => {
       const output: AssistantMessage = {
         role: "assistant",
         content: [],
@@ -277,6 +346,14 @@ export function streamDevin(deps: DevinProviderDeps) {
         output.stopReason = options?.signal?.aborted ? "aborted" : "error";
         output.errorMessage = message;
         clearTurn();
+        if (headlessApi) {
+          // Best-effort on error paths: a lost race here only means one
+          // continuation-contaminated request after an already-failed turn.
+          void runtime.runPromise(service.reset(true)).catch(() => {});
+          // Never continue onto uncertainty: the devin session's state after
+          // a failed turn is unknown.
+          chainState = undefined;
+        }
         stream.push({
           type: "error",
           reason: output.stopReason as "error" | "aborted",
@@ -288,7 +365,8 @@ export function streamDevin(deps: DevinProviderDeps) {
       try {
         stream.push({ type: "start", partial: output });
 
-        const { prompt, images } = latestUserBatch(context);
+        const userBatch = latestUserBatch(context);
+        const { prompt, images } = userBatch;
         if (!prompt && images.length === 0) {
           throw new Error("devin: no user content found in the request context.");
         }
@@ -338,6 +416,23 @@ export function streamDevin(deps: DevinProviderDeps) {
           return;
         }
 
+        let continuingChain = false;
+        if (continuityChain) {
+          const prefixHash = chainDigest(
+            canonicalMessages(context.messages.slice(0, userBatch.start)),
+          );
+          if (chainState?.valid && chainState.hash === prefixHash) {
+            // Proven linear extension: devin already holds this exact history
+            // server-side — continue the binding and send only the delta.
+            continuingChain = true;
+          } else {
+            // New conversation, edited/branched history, or an uncertain
+            // binding: fresh bootstrapped session. Always correct.
+            await runtime.runPromise(service.reset(true)).catch(() => {});
+            chainState = undefined;
+          }
+        }
+
         const blocks: ContentBlock[] = images
           .filter(
             (image): image is ImagePart & { data: string; mimeType: string } =>
@@ -362,7 +457,7 @@ export function streamDevin(deps: DevinProviderDeps) {
             modelCost: billingModel.cost,
             cwd: deps.cwd(),
             systemPrompt,
-            historyBootstrap: piHistoryBootstrap(context),
+            historyBootstrap: continuingChain ? undefined : piHistoryBootstrap(context),
             signal: options?.signal,
             transformPrompt: promptTransformFromPayloadHook(options?.onPayload, model),
           }),
@@ -421,6 +516,25 @@ export function streamDevin(deps: DevinProviderDeps) {
           output.stopReason = "toolUse";
           stream.push({ type: "done", reason: "toolUse", message: output });
           stream.end();
+        };
+
+        /**
+         * Headless-API narration: render a terminally-completed devin tool
+         * execution as a self-contained inline text block. Unlike replay
+         * cards this needs no wrapper tool and no multi-pass continuation, so
+         * the whole devin turn fits in one provider pass.
+         */
+        const narrateTool = (view: DevinToolView): void => {
+          closeText();
+          closeThinking();
+          const status = view.status === "failed" ? "failed" : "completed";
+          const title = view.title ?? view.tool ?? "tool call";
+          const line = `\n[devin tool · ${title} · ${status}]\n`;
+          output.content.push({ type: "text", text: line });
+          const index = output.content.length - 1;
+          stream.push({ type: "text_start", contentIndex: index, partial: output });
+          stream.push({ type: "text_delta", contentIndex: index, delta: line, partial: output });
+          stream.push({ type: "text_end", contentIndex: index, content: line, partial: output });
         };
 
         /** Emit a pending card for a just-started devin tool call. */
@@ -536,7 +650,7 @@ export function streamDevin(deps: DevinProviderDeps) {
         while (true) {
           const activity = await controller.next();
           if (activity === null) {
-            if (sweepIncompleteTools() > 0) {
+            if (!headlessApi && sweepIncompleteTools() > 0) {
               // Defer a terminal result so the re-entry after pi's replay
               // toolUse ends this turn instead of re-prompting. It must be a
               // stop reason pi maps to "stop"; anything else surfaces a
@@ -606,11 +720,17 @@ export function streamDevin(deps: DevinProviderDeps) {
             }
             case "tool_start":
             case "tool_update": {
+              const terminal = TERMINAL_TOOL_STATUSES.has(activity.view.status ?? "");
+              if (headlessApi) {
+                // Collapsed mode: narrate terminal tool activity inline and
+                // keep consuming — the pass ends only when the turn does.
+                if (terminal) narrateTool(activity.view);
+                break;
+              }
               if (activity.type === "tool_start") emitToolStart(activity.view);
               // Progress-only updates keep the card pending; the controller
               // merges the view so the terminal update renders the full
               // picture without duplicate cards.
-              const terminal = TERMINAL_TOOL_STATUSES.has(activity.view.status ?? "");
               if (!terminal) break;
               emitToolEnd(activity.view);
               if (pendingTools.size === 0) {
@@ -651,7 +771,7 @@ export function streamDevin(deps: DevinProviderDeps) {
             case "plan":
               break;
             case "result": {
-              if (sweepIncompleteTools() > 0) {
+              if (!headlessApi && sweepIncompleteTools() > 0) {
                 controller.deferResult(activity);
                 endWithToolUse();
                 return;
@@ -675,6 +795,33 @@ export function streamDevin(deps: DevinProviderDeps) {
                 stream.push({ type: "error", reason, error: output });
               }
               clearTurn();
+              if (headlessApi) {
+                if (continuityChain) {
+                  // Record the chain tip: hash(full client messages + the
+                  // exact assistant reply returned). The next request may
+                  // continue this binding only if its prefix matches.
+                  const assistantText = output.content
+                    .filter((part) => part.type === "text")
+                    .map((part) => (part as { type: "text"; text: string }).text)
+                    .join("");
+                  chainState = {
+                    hash: chainDigest(
+                      canonicalMessages(context.messages) +
+                        "\u0001" +
+                        `assistant:${assistantText.length}:${assistantText}`,
+                    ),
+                    valid: true,
+                  };
+                } else {
+                  // Stateless operation: drop the binding now that the turn is
+                  // fully accounted for. bootstrap=true — the next request's
+                  // fresh session must replay pi context, since headless
+                  // clients resend full history per request and devin-side
+                  // continuity no longer exists. Awaited so a fast-follow
+                  // request cannot race the reset.
+                  await runtime.runPromise(service.reset(true)).catch(() => {});
+                }
+              }
               stream.end();
               return;
             }
@@ -683,7 +830,14 @@ export function streamDevin(deps: DevinProviderDeps) {
       } catch (error) {
         fail(error instanceof Error ? error.message : String(error));
       }
-    })();
+    };
+    if (headlessApi) {
+      // Serialize headless turns through the shared single-binding runtime.
+      // (runTurn, runTurn) keeps the chain alive across a rejected turn.
+      turnChainTail = turnChainTail.then(runTurn, runTurn);
+    } else {
+      void runTurn();
+    }
 
     return stream;
   };

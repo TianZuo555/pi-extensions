@@ -989,7 +989,7 @@ export default function piDevinAcpExtension(pi: ExtensionAPI): void {
     const sub = args.trim().toLowerCase();
 
     if (sub === "reset") {
-      await runDevin(runtime, service.reset);
+      await runDevin(runtime, service.reset());
       if (yoloEnabled) await runDevin(runtime, service.setMode(YOLO_MODE));
       appendSessionReset(ctx);
       void refreshPlanWidget();
