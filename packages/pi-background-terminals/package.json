@@ -41,7 +41,7 @@
     "test": "node --test --test-concurrency=1 --experimental-strip-types test/"
   },
   "dependencies": {
-    "effect": "4.1.1",
+    "effect": "4.1.7",
     "koffi": "^3.3.5"
   },
   "peerDependencies": {
@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@effect/language-service": "^0.87.5",
-    "@effect/tsgo": "^0.56.0",
+    "@effect/tsgo": "^0.73.7",
     "typescript": "^7.0.2"
   },
   "publishConfig": {

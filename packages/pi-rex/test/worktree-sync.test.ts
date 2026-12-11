@@ -395,6 +395,8 @@ test("extension session_start syncs inside Rex, notifies once, and respects rex.
         return { ...res, stderr: "", killed: false };
       },
       getSettings: () => settings,
+      registerTool: () => undefined,
+      registerCommand: () => undefined,
     };
     const ctx = {
       cwd: worktree,

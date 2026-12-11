@@ -43,8 +43,8 @@
     "debug-stats": "node --experimental-strip-types scripts/debug-stats.ts"
   },
   "dependencies": {
-    "effect": "4.1.1",
-    "minimatch": "^10.2.6"
+    "effect": "4.1.7",
+    "minimatch": "^11.0.9"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

@@ -1,7 +1,7 @@
 {
   "name": "@tian.zuo/pi-rex",
-  "version": "0.4.0",
-  "description": "Tells the pi coding agent that it runs in a Rex terminal, reports prompt activity to Rex, names the Rex session after the project folder or worktree, syncs missing .pi and .env* files into linked worktrees, names the tab from the first prompt, and resumes pi after a Rex restart.",
+  "version": "0.5.0",
+  "description": "Connects the pi coding agent to Rex for prompt activity, session and tab naming, pane moves into git worktrees, and worktree local-file sync.",
   "type": "module",
   "keywords": [
     "pi",
@@ -36,7 +36,8 @@
     "test": "node --test --experimental-strip-types test/*.test.ts"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
   },
   "devDependencies": {
     "@effect/language-service": "^0.87.5",

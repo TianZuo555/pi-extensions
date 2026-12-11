@@ -53,8 +53,8 @@
     "test": "node --test --experimental-strip-types test/*.test.ts test/*.mjs"
   },
   "dependencies": {
-    "effect": "4.1.1",
-    "playwriter": "0.9.0"
+    "effect": "4.1.7",
+    "playwriter": "0.12.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
