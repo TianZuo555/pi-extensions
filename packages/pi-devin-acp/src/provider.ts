@@ -260,6 +260,16 @@ export function streamDevin(deps: DevinProviderDeps) {
         timestamp: Date.now(),
       };
 
+      /**
+       * Headless-API mode (PI_DEVIN_HEADLESS_API=1/true): collapse each devin
+       * turn into a single self-contained pass — tool executions are narrated
+       * as inline text instead of display-only replay tool calls — and drop
+       * the session binding at turn end so the next request starts a fresh
+       * ACP session with pi context bootstrapped into it. This is the correct
+       * shape for stateless OpenAI-style consumers (proxies, agent harnesses)
+       * that resend full conversation history per request.
+       */
+      const headlessApi = /^(1|true|yes)$/i.test(process.env.PI_DEVIN_HEADLESS_API ?? "");
       let turnController: DevinTurnController | undefined;
       let turnCleared = false;
       /** Priced by the resolved devin row: /devin-fast tiers cost more. */
@@ -277,6 +287,11 @@ export function streamDevin(deps: DevinProviderDeps) {
         output.stopReason = options?.signal?.aborted ? "aborted" : "error";
         output.errorMessage = message;
         clearTurn();
+        if (headlessApi) {
+          // Best-effort on error paths: a lost race here only means one
+          // continuation-contaminated request after an already-failed turn.
+          void runtime.runPromise(service.reset(true)).catch(() => {});
+        }
         stream.push({
           type: "error",
           reason: output.stopReason as "error" | "aborted",
@@ -423,6 +438,25 @@ export function streamDevin(deps: DevinProviderDeps) {
           stream.end();
         };
 
+        /**
+         * Headless-API narration: render a terminally-completed devin tool
+         * execution as a self-contained inline text block. Unlike replay
+         * cards this needs no wrapper tool and no multi-pass continuation, so
+         * the whole devin turn fits in one provider pass.
+         */
+        const narrateTool = (view: DevinToolView): void => {
+          closeText();
+          closeThinking();
+          const status = view.status === "failed" ? "failed" : "completed";
+          const title = view.title ?? view.tool ?? "tool call";
+          const line = `\n[devin tool · ${title} · ${status}]\n`;
+          output.content.push({ type: "text", text: line });
+          const index = output.content.length - 1;
+          stream.push({ type: "text_start", contentIndex: index, partial: output });
+          stream.push({ type: "text_delta", contentIndex: index, delta: line, partial: output });
+          stream.push({ type: "text_end", contentIndex: index, content: line, partial: output });
+        };
+
         /** Emit a pending card for a just-started devin tool call. */
         const emitToolStart = (view: DevinToolView): void => {
           closeText();
@@ -536,7 +570,7 @@ export function streamDevin(deps: DevinProviderDeps) {
         while (true) {
           const activity = await controller.next();
           if (activity === null) {
-            if (sweepIncompleteTools() > 0) {
+            if (!headlessApi && sweepIncompleteTools() > 0) {
               // Defer a terminal result so the re-entry after pi's replay
               // toolUse ends this turn instead of re-prompting. It must be a
               // stop reason pi maps to "stop"; anything else surfaces a
@@ -606,11 +640,17 @@ export function streamDevin(deps: DevinProviderDeps) {
             }
             case "tool_start":
             case "tool_update": {
+              const terminal = TERMINAL_TOOL_STATUSES.has(activity.view.status ?? "");
+              if (headlessApi) {
+                // Collapsed mode: narrate terminal tool activity inline and
+                // keep consuming — the pass ends only when the turn does.
+                if (terminal) narrateTool(activity.view);
+                break;
+              }
               if (activity.type === "tool_start") emitToolStart(activity.view);
               // Progress-only updates keep the card pending; the controller
               // merges the view so the terminal update renders the full
               // picture without duplicate cards.
-              const terminal = TERMINAL_TOOL_STATUSES.has(activity.view.status ?? "");
               if (!terminal) break;
               emitToolEnd(activity.view);
               if (pendingTools.size === 0) {
@@ -651,7 +691,7 @@ export function streamDevin(deps: DevinProviderDeps) {
             case "plan":
               break;
             case "result": {
-              if (sweepIncompleteTools() > 0) {
+              if (!headlessApi && sweepIncompleteTools() > 0) {
                 controller.deferResult(activity);
                 endWithToolUse();
                 return;
@@ -675,6 +715,15 @@ export function streamDevin(deps: DevinProviderDeps) {
                 stream.push({ type: "error", reason, error: output });
               }
               clearTurn();
+              if (headlessApi) {
+                // Stateless operation: drop the binding now that the turn is
+                // fully accounted for. bootstrap=true — the next request's
+                // fresh session must replay pi context, since headless
+                // clients resend full history per request and devin-side
+                // continuity no longer exists. Awaited so a fast-follow
+                // request cannot race the reset.
+                await runtime.runPromise(service.reset(true)).catch(() => {});
+              }
               stream.end();
               return;
             }

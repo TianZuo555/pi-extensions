@@ -678,7 +678,7 @@ test("reset drops the session binding", async () => {
   for (;;) {
     if ((await controller.next()) === null) break;
   }
-  await runDevin(runtime, service.reset);
+  await runDevin(runtime, service.reset());
   const snapshot = await runDevin(runtime, service.snapshot);
   assert.equal(snapshot.sessionId, undefined);
   assert.equal(snapshot.turns, 0);
@@ -818,7 +818,7 @@ for (const stage of ["start", "new", "load", "mode", "config"] as const) {
       const rejected = assert.rejects(result, /aborted|superseded/);
       await blocked.entered;
       if (action === "abort") abort.abort();
-      else if (action === "reset") await runDevin(runtime, service.reset);
+      else if (action === "reset") await runDevin(runtime, service.reset());
       else
         await runDevin(
           runtime,
