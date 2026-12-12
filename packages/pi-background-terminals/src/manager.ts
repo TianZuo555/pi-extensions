@@ -17,7 +17,11 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAgentDir, getShellConfig } from "@earendil-works/pi-coding-agent";
+import {
+  getAgentDir,
+  getShellConfig,
+  SHELL_COMMAND_ENV_VAR,
+} from "@earendil-works/pi-coding-agent";
 import { Context, Deferred, Effect, Exit, FiberSet, Layer, Scope } from "effect";
 import {
   ConcurrencyLimitError,
@@ -260,18 +264,32 @@ export class TerminalManager extends Context.Service<TerminalManager, TerminalMa
 
 // --- Process helpers ------------------------------------------------------------
 
-function shellInvocation(command: string, shellPath?: string) {
-  // Match Pi's built-in bash resolution: installations expect Bash syntax on
-  // every platform (Git Bash/MSYS/Cygwin on Windows, Bash→sh fallback on
-  // POSIX). Legacy WSL bash accepts the script over a one-shot stdin
-  // transport; it is closed immediately and never becomes interactive.
-  const config = getShellConfig(shellPath);
-  const commandFromStdin = config.commandTransport === "stdin";
+/**
+ * Put the command where the shell expects it, as Pi's built-in bash tool does.
+ * - `argv` (default): appended after `args`.
+ * - `stdin`: legacy WSL bash reads a one-shot script; stdin closes at once and
+ *   never becomes interactive.
+ * - `env` (Pi 1.10+, Git Bash/MSYS/Cygwin on Windows): the Cygwin runtime cuts
+ *   long `-c` arguments, so the command goes in `SHELL_COMMAND_ENV_VAR` and the
+ *   runner in `args` evaluates it.
+ */
+export function shellInvocationFor(
+  config: { shell: string; args: string[]; commandTransport?: "argv" | "stdin" | "env" },
+  command: string,
+) {
+  const transport = config.commandTransport ?? "argv";
   return {
     shell: config.shell,
-    args: commandFromStdin ? config.args : [...config.args, command],
-    commandInput: commandFromStdin ? command : undefined,
+    args: transport === "argv" ? [...config.args, command] : config.args,
+    commandInput: transport === "stdin" ? command : undefined,
+    commandEnv: transport === "env" ? { [SHELL_COMMAND_ENV_VAR]: command } : undefined,
   };
+}
+
+function shellInvocation(command: string, shellPath?: string) {
+  // Match Pi's built-in bash resolution: installations expect Bash syntax on
+  // every platform (Git Bash/MSYS/Cygwin on Windows, Bash→sh fallback on POSIX).
+  return shellInvocationFor(getShellConfig(shellPath), command);
 }
 
 /** Signal the whole process group on POSIX so descendants (servers a shell
@@ -819,7 +837,11 @@ const makeManager = (timings: TerminalManagerTimings) =>
           const child = yield* Effect.try({
             try: () => {
               options.signal?.throwIfAborted();
-              const env = options.env ?? process.env;
+              const baseEnv = options.env ?? process.env;
+              // The Windows job launcher passes its environment to the shell.
+              const env = invocation.commandEnv
+                ? { ...baseEnv, ...invocation.commandEnv }
+                : baseEnv;
               const spawned = childJob
                 ? spawn(process.execPath, [WIN32_CHILD_PATH, childJob.name], {
                     cwd: options.cwd,

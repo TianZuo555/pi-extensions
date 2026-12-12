@@ -1,4 +1,19 @@
-# @tian.zuo/pi-devin-acp
+# @tian.zuo/pi-devin-acp (deprecated)
+
+> **Deprecated:** no longer recommended or actively developed. The source
+> remains here for historical reference; deprecation does not introduce a
+> replacement extension. It is excluded from the pnpm workspace, so CI does not
+> install, check, test, pack, or publish it.
+
+## Remove it
+
+```bash
+pi remove npm:@tian.zuo/pi-devin-acp
+```
+
+Restart Pi or run `/reload` to unload it. Remove any explicit local extension paths and `devin/*` model defaults from your own settings or scripts.
+
+## Historical behavior
 
 Use [Devin](https://devin.ai) models inside [pi](https://pi.dev) by driving the
 Devin CLI as an ACP (Agent Client Protocol) server.
@@ -209,7 +224,5 @@ refreshed on the next session start.
 
 ## Development
 
-```bash
-pnpm run check   # typecheck (tsc --noEmit)
-pnpm test        # unit tests + a live ACP round-trip (skipped without devin)
-```
+The package is excluded from the workspace and declares no `test` script. Its
+archived tests under `test/` are reference source only.
