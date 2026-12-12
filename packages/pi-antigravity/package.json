@@ -1,7 +1,7 @@
 {
   "name": "@tian.zuo/pi-antigravity",
   "version": "0.12.1",
-  "description": "Use Antigravity (agy) models inside the pi coding agent via the agy stream-json RPC, with pi as the UI.",
+  "description": "Deprecated: use Antigravity (agy) models inside the pi coding agent via the agy stream-json RPC, with pi as the UI. Retained for historical reference; no longer recommended or actively developed.",
   "type": "module",
   "keywords": [
     "pi",
@@ -35,8 +35,7 @@
     ]
   },
   "scripts": {
-    "check": "tsc --noEmit -p .",
-    "test": "node --test --experimental-strip-types test/*.test.ts"
+    "check": "tsc --noEmit -p ."
   },
   "dependencies": {
     "effect": "4.1.7",
