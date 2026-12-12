@@ -1169,17 +1169,74 @@ test("a result held during a run is delivered when the run settles without a tur
     await new Promise((resolve) => setTimeout(resolve, 3_500));
     assert.equal(app.messages.length, 0);
 
-    // An aborted turn does not take the result.
-    await emit("turn_end", {
-      type: "turn_end",
-      message: { role: "assistant", stopReason: "aborted" },
-      toolResults: [],
-    });
-    assert.equal(app.messages.length, 0);
-
-    await emit("agent_settled", { type: "agent_settled", aborted: true });
+    await emit("agent_settled", { type: "agent_settled", aborted: false });
     assert.equal(await pollUntil(() => app.messages.length === 1), true);
     assert.match(app.messages[0].message.content, /settle-out/);
+  } finally {
+    await app.shutdown();
+  }
+});
+
+test("interrupt holds pending and late results until the next user prompt, even across a custom run", async () => {
+  const { createTerminalRuntime } = await import("../src/runtime.ts");
+  const { TerminalManager } = await import("../src/manager.ts");
+  const runtime = createTerminalRuntime();
+  const app = harness(
+    createBackgroundTerminalsExtension({
+      resolveShellSettings: () => ({}),
+      createRuntime: () => runtime,
+    }),
+  );
+  const emit = async (type: string, fields = {}) => {
+    const replies = [];
+    for (const handler of app.handlers.get(type) ?? []) {
+      const reply = await handler({ type, ...fields }, app.ctx);
+      if (reply?.message) replies.push(reply.message);
+    }
+    return replies;
+  };
+  const start = async (label: string) => {
+    const result = await app.tools
+      .get("bash")
+      .execute(
+        label,
+        { command: command(`setTimeout(() => console.log("${label}"), 400)`), yield_time_ms: 250 },
+        undefined,
+        undefined,
+        app.ctx,
+      );
+    assert.equal(result.details.yielded, true);
+    return result.details.id as string;
+  };
+  try {
+    const manager = await runtime.runPromise(TerminalManager);
+    await emit("agent_start");
+    const early = await start("early");
+    assert.ok(await pollUntil(() => manager.view.get(early)?.status === "done"));
+    const late = await start("late");
+    app.ctx.signal = AbortSignal.abort();
+    await emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+    await emit("agent_settled", { aborted: true });
+    app.ctx.signal = undefined;
+    assert.ok(await pollUntil(() => manager.view.get(late)?.status === "done"));
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    assert.equal(app.messages.length, 0, "neither result wakes the interrupted agent");
+
+    assert.deepEqual(await emit("before_agent_start", { messageType: "custom" }), []);
+    await emit("agent_start");
+    await emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
+    await emit("agent_before_settle", { outcome: "completed" });
+    await emit("agent_settled", { aborted: false });
+    assert.equal(app.messages.length, 0);
+
+    const messages = await emit("before_agent_start", { messageType: "user" });
+    assert.equal(messages.length, 1);
+    assert.deepEqual(messages[0].details.ids, [early, late]);
+    assert.deepEqual(await emit("before_agent_start", { messageType: "user" }), []);
+    await start("resumed");
+    assert.ok(await pollUntil(() => app.messages.length === 1));
+    assert.match(app.messages[0].message.content, /resumed/);
+    assert.deepEqual(app.messages[0].options, { deliverAs: "steer", triggerTurn: true });
   } finally {
     await app.shutdown();
   }
