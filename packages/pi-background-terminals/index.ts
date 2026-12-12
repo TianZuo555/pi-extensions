@@ -432,30 +432,34 @@ export function createBackgroundTerminalsExtension(
       }
     };
 
+    const resultMessage = (snaps: readonly TerminalSnapshot[]) => {
+      const results = snaps.map((snap) => ({
+        id: snap.id,
+        title: snap.title,
+        status: snap.status,
+        exitCode: snap.exitCode,
+        signal: snap.signal,
+      }));
+      return {
+        customType: "background-terminal-result",
+        content: buildTerminalResultBatchMessage(snaps, changedFilesFor(snaps)),
+        display: true,
+        details:
+          results.length === 1
+            ? results[0]
+            : {
+                count: results.length,
+                ids: results.map((result) => result.id),
+                results,
+              },
+      };
+    };
+
     const deliverResults = (snaps: readonly TerminalSnapshot[]) => {
       if (snaps.length === 0) return true;
       try {
-        const results = snaps.map((snap) => ({
-          id: snap.id,
-          title: snap.title,
-          status: snap.status,
-          exitCode: snap.exitCode,
-          signal: snap.signal,
-        }));
         pi.sendMessage(
-          {
-            customType: "background-terminal-result",
-            content: buildTerminalResultBatchMessage(snaps, changedFilesFor(snaps)),
-            display: true,
-            details:
-              results.length === 1
-                ? results[0]
-                : {
-                    count: results.length,
-                    ids: results.map((result) => result.id),
-                    results,
-                  },
-          },
+          resultMessage(snaps),
           // steer: delivered at the next turn boundary — after the current tool
           // batch, never mid-stream — so a model that keeps working sees the
           // result as soon as it lands instead of only after it writes a final
@@ -478,7 +482,9 @@ export function createBackgroundTerminalsExtension(
       }
     };
 
+    let interrupted = false;
     const deliverPending = () => {
+      if (interrupted) return;
       const snaps = resultDelivery.drain();
       if (!deliverResults(snaps)) {
         for (const snap of snaps) resultDelivery.defer(snap);
@@ -494,7 +500,7 @@ export function createBackgroundTerminalsExtension(
     };
     const resultBatchScheduler = createCompletionBatchScheduler(flushResults);
     const scheduleResultFlush = () => {
-      if (resultDelivery.size() > 0) resultBatchScheduler.schedule();
+      if (!interrupted && resultDelivery.size() > 0) resultBatchScheduler.schedule();
     };
 
     const onSettled = (snap: TerminalSnapshot, consumed: boolean) => {
@@ -537,6 +543,14 @@ export function createBackgroundTerminalsExtension(
       runChanges.record(resolveToolPath(target, ctx.cwd), bound.manager.view.list());
     });
 
+    // A custom wake from another extension must not undo the user's interrupt.
+    // Include unread results in the first request of the next user run.
+    pi.on("before_agent_start", (event) => {
+      if (!interrupted || event.messageType !== "user") return;
+      interrupted = false;
+      if (resultDelivery.size() > 0) return { message: resultMessage(resultDelivery.drain()) };
+    });
+
     pi.on("agent_start", () => {
       agentRunning = true;
       nestedCallIds.clear();
@@ -553,9 +567,9 @@ export function createBackgroundTerminalsExtension(
     });
 
     // Pi drains steers right after turn_end handlers, before the next model
-    // request. An aborted or failed turn ends the run, so its results wait
-    // for agent_settled instead.
-    pi.on("turn_end", (event) => {
+    // request. Interrupting a tool can leave the assistant stop reason at toolUse.
+    pi.on("turn_end", (event, ctx) => {
+      if (ctx.signal?.aborted) return;
       const stop = event.message.role === "assistant" ? event.message.stopReason : undefined;
       if (stop === "aborted" || stop === "error" || resultDelivery.size() === 0) return;
       resultBatchScheduler.clear();
@@ -563,8 +577,13 @@ export function createBackgroundTerminalsExtension(
     });
 
     // Deliver results held during the run, and retry a failed batch.
-    pi.on("agent_settled", () => {
+    pi.on("agent_settled", (event) => {
       agentRunning = false;
+      if (event.aborted) {
+        interrupted = true;
+        resultBatchScheduler.clear();
+        return;
+      }
       scheduleResultFlush();
     });
 
@@ -576,6 +595,7 @@ export function createBackgroundTerminalsExtension(
     pi.on("session_shutdown", async () => {
       sessionContext = undefined;
       agentRunning = false;
+      interrupted = false;
       nestedCallIds.clear();
       runChanges.clear();
       resultBatchScheduler.clear();
