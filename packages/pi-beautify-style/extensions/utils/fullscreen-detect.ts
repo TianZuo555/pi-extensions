@@ -14,23 +14,27 @@ export function isLazyProxyTui(tui: any): boolean {
 	return typeof probe === "function" && probe !== tui.requestRender;
 }
 
-type MainScreenDoRenderPatch = {
-	active: boolean;
-	originalApplyLineResets: (lines: string[]) => string[];
-	installedApplyLineResets: (lines: string[]) => string[];
-	originalPositionHardwareCursor?: (cursorPos: any, totalLines: number) => void;
-	installedPositionHardwareCursor?: (cursorPos: any, totalLines: number) => void;
+/** The frame that `TuiMainScreen.prepareFrame` (pi-tui 1.10+) returns to `doRender`. */
+type MainScreenFrame = {
+	rawLines: readonly string[];
+	lines: string[];
+	pureRows: number;
+	kittyRows: Set<number>;
+	cursorPos: { row: number; col: number } | null;
 };
 
-/** 本帧补过的高度：插入位置与行数，交给 positionHardwareCursor 修正光标。 */
-type DockPad = { missing: number; insertAt: number };
+type PrepareFrame = (width: number, height: number) => MainScreenFrame;
 
-const DOCK_PAD_SLOT = Symbol("ccstyle-dock-pad");
+type MainScreenDoRenderPatch = {
+	active: boolean;
+	originalPrepareFrame: PrepareFrame;
+	installedPrepareFrame: PrepareFrame;
+};
 
 /** 编辑器本帧渲染出的行（已归一化），`padDock` 靠它认出输入坞的起点。 */
 let editorFrame: string[] = [];
 
-/** 比对用的行：去掉 SGR、OSC、光标标记与行尾空白（applyLineResets 会补 reset）。 */
+/** 比对用的行：去掉 SGR、OSC、光标标记与行尾空白。 */
 function normalizeFrameLine(line: string): string {
 	return stripVTControlCharacters(line).split(CURSOR_MARKER).join("").trimEnd();
 }
@@ -80,23 +84,38 @@ function firstDifference(previous: string[], lines: string[]): number {
  * 尾部行号不变，输入框不动，空行落在正文末尾，后续新内容会把它们吃掉。
  *
  * 视口上方的收缩走 fullRender 清屏重绘，坞本来就贴底，不补；找不到输入框也不补。
+ * 返回补空行的位置与行数；不补时返回 undefined。
  */
-function padDock(renderer: any, lines: string[]): string[] {
-	// 上一帧的偏移不留给这一帧：补过才有值，用完即弃。
-	delete renderer?.[DOCK_PAD_SLOT];
+function dockPad(renderer: any, lines: string[]): { insertAt: number; missing: number } | undefined {
 	const previous: unknown = renderer?.previousLines;
 	const previousLines = Array.isArray(previous) ? (previous as string[]) : [];
-	if (previousLines.length <= lines.length) return lines;
+	if (previousLines.length <= lines.length) return undefined;
 	const viewportTop = Math.max(0, Math.floor(Number(renderer?.previousViewportTop) || 0));
 	const changed = firstDifference(previousLines, lines);
 	// 视口上方变化（或整帧相同）不需要补：前者会整页重绘，后者没有位移。
-	if (changed < 0 || changed < viewportTop) return lines;
+	if (changed < 0 || changed < viewportTop) return undefined;
 	const insertAt = dockTopIndex(lines);
-	if (insertAt === undefined) return lines;
-	const missing = previousLines.length - lines.length;
-	renderer[DOCK_PAD_SLOT] = { missing, insertAt } satisfies DockPad;
+	if (insertAt === undefined) return undefined;
+	return { insertAt, missing: previousLines.length - lines.length };
+}
+
+/** 在 `insertAt` 处插入 `missing` 个空行；行号、Kitty 行与光标一起下移。 */
+function padFrame(frame: MainScreenFrame, insertAt: number, missing: number): MainScreenFrame {
 	const filler = new Array<string>(missing).fill("");
-	return [...lines.slice(0, insertAt), ...filler, ...lines.slice(insertAt)];
+	const insert = <T>(rows: readonly T[], fill: T[]) => [
+		...rows.slice(0, insertAt),
+		...fill,
+		...rows.slice(insertAt),
+	];
+	const shift = (row: number) => (row >= insertAt ? row + missing : row);
+	return {
+		...frame,
+		// rawLines 一起补：下一帧按行号复用 previousRawLines/previousLines，两者必须对齐。
+		rawLines: insert(frame.rawLines, filler),
+		lines: insert(frame.lines, filler),
+		kittyRows: new Set([...frame.kittyRows].map(shift)),
+		cursorPos: frame.cursorPos ? { ...frame.cursorPos, row: shift(frame.cursorPos.row) } : null,
+	};
 }
 
 /**
@@ -108,71 +127,49 @@ function padDock(renderer: any, lines: string[]): string[] {
  * 被反复清空，滚动条回弹、视口钉住，直到输出结束才恢复。
  *
  * 视口上方的行本就无法重写，只剩「清回滚重打」与「scrollback 保留旧文本」
- * 两条路。这里选后者：applyLineResets 是差分比较前最后一个拿到整帧的环节，
+ * 两条路。这里选后者：prepareFrame 是差分比较前最后一个拿到整帧的环节，
  * 把 previousLines 的视口上方前缀直接对齐新帧，差分只看到可写区域，照常增量
  * 绘制。代价仅是 scrollback 里那几行停留在最后一次实际写入的内容。
  *
- * 同一处还负责「输入坞钉底」（见 padDock），所以也包装 positionHardwareCursor：
- * 光标行号取自补空行之前的整帧，补过之后要加回同样的偏移。
+ * 同一处还负责「输入坞钉底」（见 dockPad）。prepareFrame 同时给出光标位置，
+ * 补空行时一起下移，不必再包 positionHardwareCursor。
  */
 export function installMainScreenDoRenderPatch(): () => void {
 	const noop = () => {};
 	const prototype = TuiMainScreen.prototype as any;
-	if (typeof prototype?.applyLineResets !== "function") return noop;
+	if (typeof prototype?.prepareFrame !== "function") return noop;
 	const previous = patchRegistry.get<MainScreenDoRenderPatch>(MAIN_SCREEN_DO_RENDER_PATCH);
 	if (previous) previous.active = false;
-	const originalApply =
-		previous && prototype.applyLineResets === previous.installedApplyLineResets
-			? previous.originalApplyLineResets
-			: prototype.applyLineResets;
-	const hasCursorMethod = typeof prototype.positionHardwareCursor === "function";
-	const originalCursor =
-		hasCursorMethod &&
-		previous &&
-		prototype.positionHardwareCursor === previous.installedPositionHardwareCursor
-			? previous.originalPositionHardwareCursor
-			: prototype.positionHardwareCursor;
+	const originalPrepare: PrepareFrame =
+		previous && prototype.prepareFrame === previous.installedPrepareFrame
+			? previous.originalPrepareFrame
+			: prototype.prepareFrame;
 	const patch: MainScreenDoRenderPatch = {
 		active: true,
-		originalApplyLineResets: originalApply,
-		installedApplyLineResets(this: any, lines: string[]) {
-			if (!patch.active) return originalApply.call(this, lines);
-			const padded = padDock(this, originalApply.call(this, lines));
+		originalPrepareFrame: originalPrepare,
+		installedPrepareFrame(this: any, width: number, height: number) {
+			let frame = originalPrepare.call(this, width, height);
+			if (!patch.active || !frame || !Array.isArray(frame.lines)) return frame;
+			const pad = dockPad(this, frame.lines);
+			if (pad) frame = padFrame(frame, pad.insertAt, pad.missing);
 			const prev = this.previousLines;
-			if (!Array.isArray(prev)) return padded;
+			if (!Array.isArray(prev)) return frame;
 			const top = Math.min(
 				Math.max(0, Math.floor(Number(this.previousViewportTop) || 0)),
-				padded.length,
+				frame.lines.length,
 			);
-			for (let i = 0; i < top; i++) prev[i] = padded[i];
-			return padded;
-		},
-		originalPositionHardwareCursor: originalCursor,
-		installedPositionHardwareCursor(this: any, cursorPos: any, totalLines: number) {
-			const pad: DockPad | undefined = this?.[DOCK_PAD_SLOT];
-			delete this?.[DOCK_PAD_SLOT];
-			const adjusted =
-				patch.active && pad && cursorPos && Number(cursorPos.row) >= pad.insertAt
-					? { ...cursorPos, row: Number(cursorPos.row) + pad.missing }
-					: cursorPos;
-			return originalCursor?.call(this, adjusted, totalLines);
+			for (let i = 0; i < top; i++) prev[i] = frame.lines[i];
+			return frame;
 		},
 	};
-	prototype.applyLineResets = patch.installedApplyLineResets;
-	if (hasCursorMethod) prototype.positionHardwareCursor = patch.installedPositionHardwareCursor;
+	prototype.prepareFrame = patch.installedPrepareFrame;
 	patchRegistry.install(MAIN_SCREEN_DO_RENDER_PATCH, patch);
 	// 所有权守卫：/reload 后旧模块不能还原新模块的补丁，也不能在原型已被
 	// 别人重新包装时把 ours 拆掉。
 	return () => {
 		patch.active = false;
-		if (prototype.applyLineResets === patch.installedApplyLineResets) {
-			prototype.applyLineResets = patch.originalApplyLineResets;
-		}
-		if (
-			hasCursorMethod &&
-			prototype.positionHardwareCursor === patch.installedPositionHardwareCursor
-		) {
-			prototype.positionHardwareCursor = patch.originalPositionHardwareCursor;
+		if (prototype.prepareFrame === patch.installedPrepareFrame) {
+			prototype.prepareFrame = patch.originalPrepareFrame;
 		}
 		patchRegistry.dispose(MAIN_SCREEN_DO_RENDER_PATCH, patch);
 	};

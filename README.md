@@ -25,11 +25,11 @@ Each extension has its own package and its own README under
 | [pi-goal (deprecated)](packages/pi-goal/README.md) | `/goal`, tools `get_goal`/`update_goal` | Historical goal-mode loop; no longer recommended or actively developed. |
 | [pi-todo (deprecated)](packages/pi-todo/README.md) | tool `todo` | Historical session-local checklist; prefer model-managed plans for simple work. |
 | [pi-web-search](packages/pi-web-search/README.md) | tools `web_search`/`web_fetch`, `/websearch-order` | Web search and fetch with tabbed fallback-order configuration across ten providers plus direct fetch. |
-| [pi-antigravity](packages/pi-antigravity/README.md) | `/agy`, `/agy-tasks`, `/agy-artifacts`, `/agy-usage` | Google Antigravity (`agy`) models inside pi via stream-json RPC. |
+| [pi-antigravity (deprecated)](packages/pi-antigravity/README.md) | `/agy`, `/agy-tasks`, `/agy-artifacts`, `/agy-usage` | Historical Google Antigravity (`agy`) model bridge; no longer recommended or actively developed. |
 | [pi-vscode-bridge (deprecated)](packages/pi-vscode-bridge/README.md) | `/vscode-connect` | Historical VS Code ref bridge; no longer recommended or actively developed. |
 | [pi-compact](packages/pi-compact/README.md) | intercepts `/compact` | GPT-6 Luna compaction: opaque Codex checkpoints or text summaries for new OpenAI OAuth. |
 | [pi-rex](packages/pi-rex/README.md) | system prompt section `<rex>`, codemode tool `rex_worktree_move` | Tells pi its Rex session and pane at session start, like the Rex hook for Claude Code and Codex. Names the Rex session and tab from the first prompt. Moves the agent pane into a git worktree with one tool call. |
-| [pi-devin-acp](packages/pi-devin-acp/README.md) | models `devin/*`, `/devin`, `/devin-<sub>` | Devin models inside pi by driving the Devin CLI as an ACP server. |
+| [pi-devin-acp (deprecated)](packages/pi-devin-acp/README.md) | models `devin/*`, `/devin`, `/devin-<sub>` | Historical Devin CLI ACP bridge; no longer recommended or actively developed. |
 
 ## Install
 
@@ -72,14 +72,14 @@ pnpm run check       # Effect checks
 pnpm test            # extension test suites (deprecated packages excluded)
 ```
 
-The deprecated `pi-todo`, `pi-subagents`, `pi-edit-safe`, `pi-goal`, and
-`pi-vscode-bridge` packages remain as reference source but are excluded from
+The deprecated `pi-todo`, `pi-subagents`, `pi-edit-safe`, `pi-goal`,
+`pi-vscode-bridge`, `pi-antigravity`, and `pi-devin-acp` packages remain as reference source but are excluded from
 the pnpm workspace. CI does not install or audit dependencies used only by
 these packages, run their package checks or tests, pack them, or publish them.
 The root TypeScript check also excludes their source and legacy re-export stubs. The root package does
 not load them; `pi-vscode-bridge` is not packaged as a VS Code extension.
 
-`pnpm run lint` excludes the same five packages. When you deprecate another
+`pnpm run lint` excludes the same seven packages. When you deprecate another
 package, update the exclusions in `pnpm-workspace.yaml`, `tsconfig.json`, and
 `biome.json`.
 

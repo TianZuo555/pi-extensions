@@ -1,7 +1,7 @@
 {
   "name": "@tian.zuo/pi-devin-acp",
   "version": "0.5.3",
-  "description": "Use Devin (devin acp) models inside the pi coding agent over the Agent Client Protocol, with pi as the UI.",
+  "description": "Deprecated: use Devin (devin acp) models inside the pi coding agent over the Agent Client Protocol, with pi as the UI. Retained for historical reference; no longer recommended or actively developed.",
   "type": "module",
   "keywords": [
     "pi",
@@ -36,8 +36,7 @@
     ]
   },
   "scripts": {
-    "check": "tsc --noEmit -p .",
-    "test": "node --test --experimental-strip-types test/*.test.ts"
+    "check": "tsc --noEmit -p ."
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.2.0",
