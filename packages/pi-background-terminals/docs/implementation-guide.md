@@ -19,7 +19,8 @@ Every model shell command goes through `bash`:
 6. Otherwise return a terminal id and leave the process running.
 7. When a yielded process settles, admit its final result exactly once. Results
    that settle close together share one bounded message, steered into the
-   running agent at its next tool boundary or waking an idle one.
+   running agent at its next tool boundary or waking an idle one. After an
+   interrupt, automatic delivery waits for the next user prompt.
 
 The model-facing tool result and completion message retain bounded stdout/stderr.
 Quick and initial-wait TUI rows show a sanitized bounded output preview plus a
@@ -410,19 +411,27 @@ from the failed batch for a later `agent_settled` retry. Interactive mode does
 not write that failure through `console.error`, which would corrupt the active
 TUI frame; non-TUI modes retain the diagnostic.
 
-Every unconsumed settlement starts or slides a 1,000 ms quiet deadline while the
-first result keeps one fixed 3,000 ms maximum deadline. Either deadline flushes
+During normal operation, each unconsumed result resets a 1,000 ms quiet deadline.
+The first result sets a fixed 3,000 ms maximum deadline. Either deadline flushes
 when no agent run is active. During a run (from `agent_start` to
 `agent_settled`), results stay queued until `turn_end`: Pi drains steers only
 after the tool batch, so a steer sent during the batch would hide the result
 from a `terminal_wait` in the same batch. The `turn_end` handler delivers the
-queue unless the turn was aborted or failed; `agent_settled` schedules any
-result still queued. `agent_before_settle` (outcome
-`completed`) flushes a group still inside its window immediately, so the run
+queue unless the turn was aborted or failed. It checks `ctx.signal.aborted`
+because the assistant can still report `toolUse` after a tool interruption.
+On normal completion, `agent_settled` schedules any result still queued.
+`agent_before_settle` (outcome `completed`) flushes a group still inside its
+window immediately, so the run
 that is about to end continues with the result instead of settling and waking a
 separate run — which print/json mode would never do, since it exits on
-settlement. Aborted or failed runs are not continued. Session shutdown cancels
-both deadlines before clearing the map.
+settlement. Aborted or failed runs are not continued.
+
+When `agent_settled` reports `aborted`, the extension cancels both deadlines
+and pauses automatic delivery. The map keeps unread results, including later
+completions. Custom runs leave the pause in place. The next `before_agent_start`
+with `messageType` set to `user` resumes delivery and returns the pending batch
+as a message for that first model request. Session shutdown clears the pause,
+both deadlines and the map.
 
 The timer group detaches before delivery, so a settlement triggered during a
 synchronous delivery callback starts a new group. Generation tokens make stale
