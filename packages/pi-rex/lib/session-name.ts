@@ -17,12 +17,13 @@ export interface WorktreeEntry {
   readonly path: string;
   readonly head: string;
   readonly branch?: string;
+  readonly bare?: boolean;
 }
 
 /** Parse `git worktree list --porcelain` into one entry per worktree. */
 export function parseWorktrees(porcelain: string): WorktreeEntry[] {
   const entries: WorktreeEntry[] = [];
-  let current: { path: string; head: string; branch?: string } | undefined;
+  let current: { path: string; head: string; branch?: string; bare?: boolean } | undefined;
   for (const line of porcelain.split(/\r?\n/)) {
     if (line.startsWith("worktree ")) {
       current = { path: line.slice("worktree ".length), head: "" };
@@ -31,6 +32,8 @@ export function parseWorktrees(porcelain: string): WorktreeEntry[] {
       current.head = line.slice("HEAD ".length);
     } else if (current && line.startsWith("branch ")) {
       current.branch = line.slice("branch ".length);
+    } else if (current && line === "bare") {
+      current.bare = true;
     }
   }
   return entries;

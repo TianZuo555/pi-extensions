@@ -14,7 +14,8 @@
 //
 // The extension also gives the agent one tool, `rex_worktree_move`, that moves
 // this Rex pane and the pi session into a git worktree. See
-// `lib/worktree-move.ts`.
+// `lib/worktree-move.ts`. It also copies missing local files from the main
+// checkout when a session starts in a linked worktree.
 //
 // Rex starts pi again in a restored pane by itself. The extension removes the
 // resume hook that version 0.4 installed. See `lib/cleanup.ts`.
@@ -32,6 +33,7 @@ import { AUTO_NAME_INSTRUCTION, REX_SECTION } from "./lib/prompt.ts";
 import { stripSessionNaming } from "./lib/rex-output.ts";
 import { rexSetting } from "./lib/settings.ts";
 import { registerWorktreeMove } from "./lib/worktree-move.ts";
+import { registerWorktreeSync } from "./lib/worktree-sync.ts";
 
 /** Timeout for the naming model call. */
 const NAMING_TIMEOUT_MS = 15000;
@@ -97,6 +99,7 @@ export default function rexExtension(pi: ExtensionAPI): void {
   };
 
   registerWorktreeMove(pi);
+  registerWorktreeSync(pi);
 
   pi.on("session_start", async (_event, ctx) => {
     context = "";
@@ -109,7 +112,7 @@ export default function rexExtension(pi: ExtensionAPI): void {
     const session = rexSessionSelector();
     activityEnabled = Boolean(session) && ctx.mode === "tui";
     if (!session) return;
-    // Once per process, in the TUI only: a print run must not change files.
+    // Run legacy hook cleanup once per process and only in the TUI.
     if (!cleaned && ctx.mode === "tui") {
       cleaned = true;
       for (const file of removeLegacyResume({ agentDir: getAgentDir() })) {
