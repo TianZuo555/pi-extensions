@@ -1,5 +1,11 @@
 # @tian.zuo/pi-beautify-style
 
+## 0.3.2
+
+### Patch Changes
+
+- [#242](https://github.com/TianZuo555/pi-extensions/pull/242) [`af6fdb9`](https://github.com/TianZuo555/pi-extensions/commit/af6fdb91d0557d9fe01444cbd7b821f7e58bdc66) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Support Pi 1.10 main-screen rendering. The scrollback-preserving prefix and the pinned input dock now hook `TuiMainScreen.prepareFrame`, because Pi 1.10 no longer calls `applyLineResets` from `doRender`. On older Pi versions the patch is not installed.
+
 ## 0.3.1
 
 ### Patch Changes

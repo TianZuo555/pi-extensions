@@ -1,5 +1,19 @@
 # @tian.zuo/pi-background-terminals
 
+## 0.8.0
+
+### Minor Changes
+
+- [#251](https://github.com/TianZuo555/pi-extensions/pull/251) [`045c521`](https://github.com/TianZuo555/pi-extensions/commit/045c521a4039b16d4edf6c18a1261043f83cdc45) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Code Mode now waits up to 60 seconds by default. If the command is still running, the call rejects with the terminal ID. Set `yield_time_ms` to receive a structured `running` result instead. The command continues until it exits, reaches its own timeout or is stopped.
+  
+  Prevent duplicate starts in the queue and duplicate output from overlapping waits. Bound combined script output to 1 MiB and report observed edits in `changed_files`. Show queue time, last output and remaining runtime in `/ps`.
+
+### Patch Changes
+
+- [#242](https://github.com/TianZuo555/pi-extensions/pull/242) [`af6fdb9`](https://github.com/TianZuo555/pi-extensions/commit/af6fdb91d0557d9fe01444cbd7b821f7e58bdc66) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Support Pi 1.10 Git Bash on Windows. Pi 1.10's `getShellConfig()` returns `commandTransport: "env"` for Git Bash, MSYS2, and Cygwin, and fails a command that is appended to `args`. The bash override now passes the command in `SHELL_COMMAND_ENV_VAR`, as Pi's built-in bash tool does.
+
+- [#243](https://github.com/TianZuo555/pi-extensions/pull/243) [`f71de89`](https://github.com/TianZuo555/pi-extensions/commit/f71de898c17279d0c4c23c84a88650695704e256) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Keep background commands running after an agent interruption without waking the agent. Include unread results once with the next user prompt, then resume automatic notifications.
+
 ## 0.7.0
 
 ### Minor Changes
