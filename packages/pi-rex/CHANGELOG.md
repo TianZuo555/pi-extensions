@@ -1,5 +1,11 @@
 # @tian.zuo/pi-rex
 
+## 0.6.0
+
+### Minor Changes
+
+- [#235](https://github.com/TianZuo555/pi-extensions/pull/235) [`5b2175d`](https://github.com/TianZuo555/pi-extensions/commit/5b2175db71273dfcf86f9862e88af524745745b4) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Copy missing ignored and untracked `.pi`, `.env*`, and configured extra local files (`rex.worktreeSyncPaths`) from the main git worktree into a linked worktree on `session_start` inside Rex. Existing files are never overwritten, git-tracked files deleted on the worktree branch are never resurrected, and `rex.worktreeSync: false` disables the sync.
+
 ## 0.5.0
 
 ### Minor Changes
