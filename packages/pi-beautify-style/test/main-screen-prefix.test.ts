@@ -66,17 +66,14 @@ test("TuiMainScreen：视口上方的行变化不得 fullRender 清屏回顶", (
 test("installMainScreenDoRenderPatch 返回的 disposer 还原原型且可重复调用", () => {
 	const prototype = TuiMainScreen.prototype as any;
 	// 前面的用例可能留下了补丁：先取当前原型方法当基线，disposer 应还原到它。
-	const before = prototype.applyLineResets;
-	const beforeCursor = prototype.positionHardwareCursor;
+	const before = prototype.prepareFrame;
 	const dispose = installMainScreenDoRenderPatch();
 	try {
-		assert.notEqual(prototype.applyLineResets, before, "补丁已安装");
-		assert.notEqual(prototype.positionHardwareCursor, beforeCursor, "光标定位也补了");
+		assert.notEqual(prototype.prepareFrame, before, "补丁已安装");
 		dispose();
-		assert.equal(prototype.applyLineResets, before, "disposer 还原原始方法");
-		assert.equal(prototype.positionHardwareCursor, beforeCursor, "disposer 还原光标定位");
+		assert.equal(prototype.prepareFrame, before, "disposer 还原原始方法");
 		dispose();
-		assert.equal(prototype.applyLineResets, before, "重复调用无副作用");
+		assert.equal(prototype.prepareFrame, before, "重复调用无副作用");
 	} finally {
 		dispose();
 	}
@@ -84,28 +81,30 @@ test("installMainScreenDoRenderPatch 返回的 disposer 还原原型且可重复
 
 test("disposer 不拆掉别人后装的包装", () => {
 	const prototype = TuiMainScreen.prototype as any;
-	const before = prototype.applyLineResets;
+	const before = prototype.prepareFrame;
 	const dispose = installMainScreenDoRenderPatch();
-	const ours = prototype.applyLineResets;
+	const ours = prototype.prepareFrame;
 	// 模拟另一个扩展在我们之上再包一层。
-	const external = function (this: any, lines: string[]) {
-		return ours.call(this, lines);
+	const external = function (this: any, width: number, height: number) {
+		return ours.call(this, width, height);
 	};
-	prototype.applyLineResets = external;
+	prototype.prepareFrame = external;
 	try {
 		dispose();
-		assert.equal(prototype.applyLineResets, external, "所有权守卫：不动别人的包装");
+		assert.equal(prototype.prepareFrame, external, "所有权守卫：不动别人的包装");
 		assert.equal(patchRegistry.get(MAIN_SCREEN_DO_RENDER_PATCH), undefined);
-		const lines = ["new"];
-		const screen = { previousLines: ["old"], previousViewportTop: 1 };
-		external.call(screen, lines);
+		const screen = new TuiMainScreen(createTerminal(40, 5) as any, false, tmpdir()) as any;
+		screen.addChild({ render: () => ["new"], invalidate() {} });
+		screen.previousLines = ["old"];
+		screen.previousViewportTop = 1;
+		ours.call(screen, 40, 5);
 		assert.deepEqual(screen.previousLines, ["old"], "disposed wrapper is inactive");
 	} finally {
-		prototype.applyLineResets = before;
+		prototype.prepareFrame = before;
 	}
 });
 
-/** 去掉 SGR 才能比对正文（applyLineResets 会给每行补 reset）。 */
+/** 去掉 SGR 才能比对正文。 */
 function plainLines(lines: string[]): string[] {
 	return lines.map((line) => stripVTControlCharacters(line));
 }

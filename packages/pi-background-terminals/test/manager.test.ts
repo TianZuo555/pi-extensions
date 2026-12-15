@@ -185,6 +185,7 @@ test("happy path: stdout and stderr captured separately, settles done, hook fire
     assert.equal(done.status, "done");
     assert.equal(done.exitCode, 0);
     assert.equal(done.signal, undefined);
+    assert.ok(done.lastOutputAt !== undefined && done.lastOutputAt >= done.createdAt);
     assert.equal(done.stdout.text, "out-line\n");
     assert.equal(done.stderr.text, "err-line\n");
     assert.ok(done.settledAt);
@@ -212,7 +213,7 @@ test("lists the newest terminals first", async () => {
         await runTool(
           runtime,
           manager.start({
-            command: nodeCmd("setInterval(() => {}, 1000)"),
+            command: nodeCmd(`setInterval(() => {}, 1000) // ${title}`),
             title,
             cwd,
           }),
@@ -490,7 +491,7 @@ test("overlapping requestKill calls observe each settlement exactly once", async
         ["first", "second"],
         (title) =>
           manager.start({
-            command: nodeCmd("setInterval(() => {}, 1000)"),
+            command: nodeCmd(`setInterval(() => {}, 1000) // ${title}`),
             title,
             cwd,
           }),
@@ -652,7 +653,7 @@ test("starts beyond the cap queue and run as slots free", async () => {
           Array.from({ length: MAX_RUNNING + 4 }, (_, n) => n),
           (n) =>
             manager.start({
-              command: nodeCmd("process.exit(0)"),
+              command: nodeCmd(`process.exit(0) // ${n}`),
               title: `queued-${n}`,
               cwd,
             }),
@@ -674,7 +675,7 @@ test("a queued start fails with the concurrency error when no slot frees", async
         Array.from({ length: MAX_RUNNING }, (_, n) => n),
         (n) =>
           manager.start({
-            command: nodeCmd("setInterval(() => {}, 1000)"),
+            command: nodeCmd(`setInterval(() => {}, 1000) // ${n}`),
             title: `filler-${n}`,
             cwd,
           }),
@@ -703,7 +704,7 @@ test("a queued start takes the slot a stop frees", async () => {
           Array.from({ length: MAX_RUNNING }, (_, n) => n),
           (n) =>
             manager.start({
-              command: nodeCmd("setInterval(() => {}, 1000)"),
+              command: nodeCmd(`setInterval(() => {}, 1000) // ${n}`),
               title: `filler-${n}`,
               cwd,
             }),
@@ -719,8 +720,20 @@ test("a queued start takes the slot a stop frees", async () => {
         }),
       );
       await new Promise((resolve) => setTimeout(resolve, 50));
+      await assert.rejects(
+        runTool(
+          runtime,
+          manager.start({
+            command: nodeCmd("setInterval(() => {}, 1000)"),
+            title: "duplicate",
+            cwd,
+          }),
+        ),
+        /already queued or starting/,
+      );
       await runTool(runtime, manager.stop(spawns[0].id));
       const granted = await pending;
+      assert.ok(granted.queuedAt !== undefined && granted.createdAt > granted.queuedAt);
       assert.equal(granted.status, "running");
       assert.equal(granted.title, "queued-start");
     },
@@ -737,7 +750,7 @@ test("aborting a queued start leaves no entry and no leaked reservation", async 
           Array.from({ length: MAX_RUNNING }, (_, n) => n),
           (n) =>
             manager.start({
-              command: nodeCmd("setInterval(() => {}, 1000)"),
+              command: nodeCmd(`setInterval(() => {}, 1000) // ${n}`),
               title: `filler-${n}`,
               cwd,
             }),
@@ -788,7 +801,7 @@ test("disposeAll fails a queued start with the shutting-down error", async () =>
           Array.from({ length: MAX_RUNNING }, (_, n) => n),
           (n) =>
             manager.start({
-              command: nodeCmd("setInterval(() => {}, 1000)"),
+              command: nodeCmd(`setInterval(() => {}, 1000) // ${n}`),
               title: `filler-${n}`,
               cwd,
             }),
@@ -821,7 +834,7 @@ test("queued starts are granted slots in arrival order", async () => {
           Array.from({ length: MAX_RUNNING }, (_, n) => n),
           (n) =>
             manager.start({
-              command: nodeCmd("setInterval(() => {}, 1000)"),
+              command: nodeCmd(`setInterval(() => {}, 1000) // ${n}`),
               title: `filler-${n}`,
               cwd,
             }),
@@ -840,7 +853,7 @@ test("queued starts are granted slots in arrival order", async () => {
       const second = runTool(
         runtime,
         manager.start({
-          command: nodeCmd("setInterval(() => {}, 1000)"),
+          command: nodeCmd("setInterval(() => {}, 1000) // second"),
           title: "fifo-2",
           cwd,
         }),
@@ -872,7 +885,7 @@ test("concurrency cap rejects an extra start; a failed spawn releases its slot",
         Array.from({ length: MAX_RUNNING }, (_, n) => n),
         (n) =>
           manager.start({
-            command: nodeCmd("setInterval(() => {}, 1000)"),
+            command: nodeCmd(`setInterval(() => {}, 1000) // ${n}`),
             title: `filler-${n}`,
             cwd,
           }),

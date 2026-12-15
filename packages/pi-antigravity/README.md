@@ -1,4 +1,19 @@
-# @tian.zuo/pi-antigravity
+# @tian.zuo/pi-antigravity (deprecated)
+
+> **Deprecated:** no longer recommended or actively developed. The source
+> remains here for historical reference; deprecation does not introduce a
+> replacement extension. It is excluded from the pnpm workspace, so CI does not
+> install, check, test, pack, or publish it.
+
+## Remove it
+
+```bash
+pi remove npm:@tian.zuo/pi-antigravity
+```
+
+Restart Pi or run `/reload` to unload it. Remove any explicit local extension paths, `--agy-*` flags, and `antigravity/*` model defaults from your own settings or scripts.
+
+## Historical behavior
 
 Use **Google Antigravity** (`agy`) models inside the [pi coding agent](https://pi.dev). pi stays your UI — chat, model picker, tool cards, sessions — while the selected Antigravity model runs underneath through the `agy` CLI.
 

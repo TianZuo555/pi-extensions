@@ -19,7 +19,8 @@ Every model shell command goes through `bash`:
 6. Otherwise return a terminal id and leave the process running.
 7. When a yielded process settles, admit its final result exactly once. Results
    that settle close together share one bounded message, steered into the
-   running agent at its next tool boundary or waking an idle one.
+   running agent at its next tool boundary or waking an idle one. After an
+   interrupt, automatic delivery waits for the next user prompt.
 
 The model-facing tool result and completion message retain bounded stdout/stderr.
 Quick and initial-wait TUI rows show a sanitized bounded output preview plus a
@@ -131,7 +132,12 @@ immediately. Neither path provides an interactive input surface.
 ## 5. File layout
 
 ```text
-index.ts                    Pi boundary, bash override, tools, fallback, /ps
+index.ts                    Session lifecycle, result notifications, /ps
+src/tools/bash.ts           Bash registration, validation, fallback and execution
+src/tools/wait.ts           Wait for background results
+src/tools/stop.ts           Stop a terminal and collect its result
+src/tools/context.ts        Services shared by the three tool handlers
+src/structured-output.ts    Code Mode output limits and metadata
 src/command-shape.ts        Pre-spawn guards: state-only, duplicate, plain sleep
 src/constants.ts            Shared execution and output limits
 src/domain.ts               Snapshot/status/error types
@@ -185,7 +191,7 @@ A snapshot includes:
 
 ## 7. Execution flow
 
-`index.ts` first performs side-effect-free validation. It preserves the exact
+`src/tools/bash.ts` first performs side-effect-free validation. It preserves the exact
 script text and trims only to reject an empty command. Default titles remove a
 common leading assignment (`D=/path;`) or directory setup (`cd /path &&`) and
 middle-truncate long commands, preserving the work-bearing suffix. Filesystem
@@ -240,17 +246,16 @@ the cwd, an aborted wait) that would corrupt a regex-derived status.
 
 ### Pre-spawn shape guards
 
-`src/command-shape.ts` refuses two call shapes whose failure is otherwise
-invisible to the model, since neither produces an error it could learn from:
+The tools and manager apply these checks before spawning a process.
 
 - **State-only commands.** Every segment is `cd`, `export`, or a bare
   assignment, so the command cannot outlive its own discarded shell. Checked
   immediately after the empty-command check. The error names `working_dir` and
   the `cd x && work` combination.
-- **Duplicate running commands.** An identical `command` in an identical `cwd`
-  is already tracked as `running`. Checked after manager resolution and before
-  spawn, so the second copy never starts. A settled twin or another directory is
-  a legitimate new run.
+- **Duplicates.** The manager reserves the pair `[cwd, command]` before it
+  waits for a slot. A finalizer releases the reservation after cancellation,
+  failure or registration of the running command. A running entry then
+  prevents a second start until settlement.
 - **Long plain sleeps while background work runs.** A lone `sleep N` of
   10 s or more (optionally followed by an `echo`) while any terminal is
   `running && yielded` is refused with a pointer to `terminal_wait`: results
@@ -319,7 +324,7 @@ Effect finalizer, so an interrupted wait cannot leave stale interest that
 suppresses a future completion — the interrupt path marks `yielded` the same
 way, since the process genuinely became background work.
 
-There is a second defensive layer in `index.ts`: when a final snapshot is
+There is a second defensive layer in `src/tools/bash.ts`: when a final snapshot is
 returned, `resultDelivery.consume(id)` removes any result deferred during the
 small gap between `start` and waiter registration.
 
@@ -353,36 +358,23 @@ when a signal or timeout stopped it. A truncated stdout adds
 The foreground-fallback path passes the built-in's `structuredContent`
 through unchanged.
 
-`output` is read at Pi's documented budget, not the model-facing one. Once a
-stream's archive is complete the manager compacts the in-memory view to
-`SETTLED_RETAINED_PER_STREAM` (64 KiB), which is far below the 1 MiB
-`docs/codemode.md` promises scripts, so `bashStructuredContent()` calls
-`readLogHeadTail(spillPath, budget)` instead: first and last 512 KiB around
-`[... N bytes omitted ...]`, both edges snapped to code points. That mirrors
-the built-in's `readFullOutput`. A stream that is still running has no
-complete archive, so its bounded in-memory view is used and already carries
-the marker. A vanished archive (pruned, or a spill that failed after
-settling) falls back to the in-memory view rather than failing the result.
+The optional `changed_files` array records relative paths observed during
+the command. The `output` field has a single 1 MiB UTF-8 budget. Stdout uses
+the budget first. Stderr receives the remainder after any separator. Each
+stream reserves room for its omission marker. If no room remains, the field
+`truncated` and available log paths still identify omitted data.
 
-The 1 MiB is one budget for the combined `output`, not one per stream:
-stdout reads against the full cap and stderr against what is left, so a
-command that floods both cannot return ~2 MiB. A stream with no budget left
-contributes only its omission marker. Per-stream caps would silently double
-the payload and the Code Mode context cost, and the schema promises a single
-limit.
+After compaction the tool reads a complete archive using `readLogHeadTail`.
+For live data and missing archives it applies the same byte budget to retained
+text. Both paths keep complete code points at each boundary.
 
 ### Interrupted waits and stops
 
-A registered waiter marks a settlement consumed *before* `onSettled` runs
-(`manager.ts`), so an Esc that lands in that window suppresses the follow-up
-while the tool call also fails — the result would be lost with nothing left
-to deliver it. Both `terminal_wait` and `terminal_stop` reconcile in their
-catch path: they read the live snapshot for each target and re-defer it, then
-rethrow the interruption. The re-defer is scheduled one microtask later on
-purpose — `onSettled`'s own `consumed` branch clears the queue entry, and that
-hook may still be ahead of the catch, so letting it finish first makes the
-re-defer the last word. Termination itself is unaffected: `stop` runs the
-kill detached.
+Background exits enter the delivery map even when waiters are registered.
+After an await, each successful waiter synchronously takes its results from
+the map. A second waiter sees the same exit but reports it as `alreadyReported`.
+An interrupted waiter leaves the result in the map for another waiter or a
+notification. The detached stop operation still terminates the process.
 
 ### Code Mode nesting
 
@@ -390,19 +382,18 @@ Pi's Code Mode runs tools inside a script via `ctx.executeTool`; every such
 nested call fires the `tool_call` event with `parentToolCallId` set and gets an
 id like `<parent>/<n>`. The extension listens for that event (never blocking
 the call) into a consume-once `nestedCallIds` set, cleared on `agent_start` and
-`session_shutdown`; `bash` consumes it at the top of `execute`. A nested `bash`
-call waits for the exit and does not use `yield_time_ms`: a script has no other
-work, and a background result goes to the model, not to the script. Esc or the
-script timeout still stops only the wait; the command then continues in the
-background and reports as usual.
+`session_shutdown`. The Bash handler consumes the marker once. A nested
+call with no explicit wait rejects after 60 seconds if the process still
+runs. The error includes the terminal ID. An explicit `yield_time_ms` uses
+the ordinary bounded wait and may return `running`. Neither wait stops
+the process. Its own `timeout` remains in effect.
 
 ## 10. Exactly-once completion delivery
 
-The settle hook receives `(snapshot, consumed)`:
-
-- `consumed = true`: the initial Bash wait or an internal kill operation is
-  already returning the final state; do not queue a follow-up.
-- `consumed = false`: copy the final snapshot into the drain-once delivery map.
+The settle hook receives `(snapshot, consumed)`. Only a foreground result
+with a registered waiter bypasses the queue. Every background terminal gets
+one pending entry, including terminals observed by `terminal_wait` or
+`terminal_stop`.
 
 The map is keyed by terminal id. `drain()` clears entries before delivery, so a
 result can be sent only once. A failed `pi.sendMessage` call re-defers every id
@@ -410,19 +401,27 @@ from the failed batch for a later `agent_settled` retry. Interactive mode does
 not write that failure through `console.error`, which would corrupt the active
 TUI frame; non-TUI modes retain the diagnostic.
 
-Every unconsumed settlement starts or slides a 1,000 ms quiet deadline while the
-first result keeps one fixed 3,000 ms maximum deadline. Either deadline flushes
+During normal operation, each unconsumed result resets a 1,000 ms quiet deadline.
+The first result sets a fixed 3,000 ms maximum deadline. Either deadline flushes
 when no agent run is active. During a run (from `agent_start` to
 `agent_settled`), results stay queued until `turn_end`: Pi drains steers only
 after the tool batch, so a steer sent during the batch would hide the result
 from a `terminal_wait` in the same batch. The `turn_end` handler delivers the
-queue unless the turn was aborted or failed; `agent_settled` schedules any
-result still queued. `agent_before_settle` (outcome
-`completed`) flushes a group still inside its window immediately, so the run
+queue unless the turn was aborted or failed. It checks `ctx.signal.aborted`
+because the assistant can still report `toolUse` after a tool interruption.
+On normal completion, `agent_settled` schedules any result still queued.
+`agent_before_settle` (outcome `completed`) flushes a group still inside its
+window immediately, so the run
 that is about to end continues with the result instead of settling and waking a
 separate run — which print/json mode would never do, since it exits on
-settlement. Aborted or failed runs are not continued. Session shutdown cancels
-both deadlines before clearing the map.
+settlement. Aborted or failed runs are not continued.
+
+When `agent_settled` reports `aborted`, the extension cancels both deadlines
+and pauses automatic delivery. The map keeps unread results, including later
+completions. Custom runs leave the pause in place. The next `before_agent_start`
+with `messageType` set to `user` resumes delivery and returns the pending batch
+as a message for that first model request. Session shutdown clears the pause,
+both deadlines and the map.
 
 The timer group detaches before delivery, so a settlement triggered during a
 synchronous delivery callback starts a new group. Generation tokens make stale
@@ -442,9 +441,8 @@ pi.sendMessage(message, {
 A batch whose terminals were all `killed` is a `/ps` stop the user already
 watched happen; it is delivered as `{ deliverAs: "nextTurn" }` instead, so it
 reaches the model with the next user turn without waking an idle agent.
-`terminal_wait` and `terminal_stop` consume settlements at the waiter level
-(§9) and additionally `take()` their ids out of the delivery map as a race
-guard, so a result they return can never also become a message.
+The wait and stop tools use `take()` on this same map. The first caller to
+take an entry owns its final output.
 
 `followUp` would only be drained once the model stops calling tools, so a model
 that keeps working would act without the result and write a final answer before
@@ -751,7 +749,7 @@ The package test suite covers:
   delivered, queued pending results, the nothing-to-wait-for error (including
   `ids: []`), and `structuredContent` on both success and failed terminals;
 - Code Mode nesting: `tool_call`/`parentToolCallId` detection and nested
-  `bash` calls that wait for the exit;
+  `bash` calls with a bounded default wait and explicit early returns;
 - `terminal_stop` consuming its settlement (one-line result, no completion
   message), already-exited and unknown-id errors, and `/ps` kills delivered
   with `deliverAs: "nextTurn"`;

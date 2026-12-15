@@ -17,7 +17,11 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAgentDir, getShellConfig } from "@earendil-works/pi-coding-agent";
+import {
+  getAgentDir,
+  getShellConfig,
+  SHELL_COMMAND_ENV_VAR,
+} from "@earendil-works/pi-coding-agent";
 import { Context, Deferred, Effect, Exit, FiberSet, Layer, Scope } from "effect";
 import {
   ConcurrencyLimitError,
@@ -44,7 +48,8 @@ import {
   MAX_SPILL_BYTES_PER_STREAM,
   MAX_TERMINAL_WAIT_SECONDS,
 } from "./constants.ts";
-import { TERMINAL_ERRORS } from "./prompt.ts";
+import { TERMINAL_ERRORS, duplicateCommandError } from "./prompt.ts";
+import { findDuplicateRunning } from "./command-shape.ts";
 const ERROR_TEXT_MAX_LENGTH = 4_096;
 const WIN32_CHILD_PATH = fileURLToPath(new URL("./win32-child.mjs", import.meta.url));
 
@@ -137,6 +142,7 @@ interface MutableSnapshot extends TerminalSnapshot {
   status: TerminalStatus;
   pid?: number;
   settledAt?: number;
+  lastOutputAt?: number;
   yielded?: boolean;
   exitCode?: number;
   signal?: string;
@@ -260,18 +266,32 @@ export class TerminalManager extends Context.Service<TerminalManager, TerminalMa
 
 // --- Process helpers ------------------------------------------------------------
 
-function shellInvocation(command: string, shellPath?: string) {
-  // Match Pi's built-in bash resolution: installations expect Bash syntax on
-  // every platform (Git Bash/MSYS/Cygwin on Windows, Bash→sh fallback on
-  // POSIX). Legacy WSL bash accepts the script over a one-shot stdin
-  // transport; it is closed immediately and never becomes interactive.
-  const config = getShellConfig(shellPath);
-  const commandFromStdin = config.commandTransport === "stdin";
+/**
+ * Put the command where the shell expects it, as Pi's built-in bash tool does.
+ * - `argv` (default): appended after `args`.
+ * - `stdin`: legacy WSL bash reads a one-shot script; stdin closes at once and
+ *   never becomes interactive.
+ * - `env` (Pi 1.10+, Git Bash/MSYS/Cygwin on Windows): the Cygwin runtime cuts
+ *   long `-c` arguments, so the command goes in `SHELL_COMMAND_ENV_VAR` and the
+ *   runner in `args` evaluates it.
+ */
+export function shellInvocationFor(
+  config: { shell: string; args: string[]; commandTransport?: "argv" | "stdin" | "env" },
+  command: string,
+) {
+  const transport = config.commandTransport ?? "argv";
   return {
     shell: config.shell,
-    args: commandFromStdin ? config.args : [...config.args, command],
-    commandInput: commandFromStdin ? command : undefined,
+    args: transport === "argv" ? [...config.args, command] : config.args,
+    commandInput: transport === "stdin" ? command : undefined,
+    commandEnv: transport === "env" ? { [SHELL_COMMAND_ENV_VAR]: command } : undefined,
   };
+}
+
+function shellInvocation(command: string, shellPath?: string) {
+  // Match Pi's built-in bash resolution: installations expect Bash syntax on
+  // every platform (Git Bash/MSYS/Cygwin on Windows, Bash→sh fallback on POSIX).
+  return shellInvocationFor(getShellConfig(shellPath), command);
 }
 
 /** Signal the whole process group on POSIX so descendants (servers a shell
@@ -778,7 +798,30 @@ const makeManager = (timings: TerminalManagerTimings) =>
       }
     };
 
+    // Claim the command before waiting for capacity, including asynchronous
+    // Windows job creation. The registry takes over once the child is visible.
+    const starting = new Set<string>();
     const start = (options: StartOptions) =>
+      Effect.suspend(() => {
+        const key = JSON.stringify([options.cwd, options.command]);
+        const running = findDuplicateRunning(listNewestFirst(), options.command, options.cwd);
+        if (running || starting.has(key)) {
+          return new SpawnError({
+            message: running ? duplicateCommandError(running) : TERMINAL_ERRORS.duplicateStart,
+            fallbackSafe: false,
+          });
+        }
+        starting.add(key);
+        return startReserved(options, Date.now()).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              starting.delete(key);
+            }),
+          ),
+        );
+      });
+
+    const startReserved = (options: StartOptions, queuedAt: number) =>
       Effect.gen(function* () {
         // Reserve synchronously (before the first yield inside doStart) so
         // parallel tool calls cannot race past the cap.
@@ -819,7 +862,11 @@ const makeManager = (timings: TerminalManagerTimings) =>
           const child = yield* Effect.try({
             try: () => {
               options.signal?.throwIfAborted();
-              const env = options.env ?? process.env;
+              const baseEnv = options.env ?? process.env;
+              // The Windows job launcher passes its environment to the shell.
+              const env = invocation.commandEnv
+                ? { ...baseEnv, ...invocation.commandEnv }
+                : baseEnv;
               const spawned = childJob
                 ? spawn(process.execPath, [WIN32_CHILD_PATH, childJob.name], {
                     cwd: options.cwd,
@@ -868,6 +915,7 @@ const makeManager = (timings: TerminalManagerTimings) =>
             },
           });
 
+          const createdAt = Date.now();
           const childPid = child.pid;
           if (childPid) detachedChildren.track(childPid);
 
@@ -895,7 +943,8 @@ const makeManager = (timings: TerminalManagerTimings) =>
             cwd: options.cwd,
             pid: child.pid,
             status: "running",
-            createdAt: Date.now(),
+            queuedAt,
+            createdAt,
             timeoutMs: options.timeoutMs,
             get stdout() {
               return stdoutBuf.view();
@@ -935,11 +984,13 @@ const makeManager = (timings: TerminalManagerTimings) =>
           // chunk boundaries.
           child.stdout?.setEncoding("utf8");
           child.stdout?.on("data", (chunk: string) => {
+            snapshot.lastOutputAt = Date.now();
             if (!stdoutBuf.push(chunk)) child.stdout?.pause();
             notify(id);
           });
           child.stderr?.setEncoding("utf8");
           child.stderr?.on("data", (chunk: string) => {
+            snapshot.lastOutputAt = Date.now();
             if (!stderrBuf.push(chunk)) child.stderr?.pause();
             notify(id);
           });

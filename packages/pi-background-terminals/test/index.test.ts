@@ -1169,17 +1169,74 @@ test("a result held during a run is delivered when the run settles without a tur
     await new Promise((resolve) => setTimeout(resolve, 3_500));
     assert.equal(app.messages.length, 0);
 
-    // An aborted turn does not take the result.
-    await emit("turn_end", {
-      type: "turn_end",
-      message: { role: "assistant", stopReason: "aborted" },
-      toolResults: [],
-    });
-    assert.equal(app.messages.length, 0);
-
-    await emit("agent_settled", { type: "agent_settled", aborted: true });
+    await emit("agent_settled", { type: "agent_settled", aborted: false });
     assert.equal(await pollUntil(() => app.messages.length === 1), true);
     assert.match(app.messages[0].message.content, /settle-out/);
+  } finally {
+    await app.shutdown();
+  }
+});
+
+test("interrupt holds pending and late results until the next user prompt, even across a custom run", async () => {
+  const { createTerminalRuntime } = await import("../src/runtime.ts");
+  const { TerminalManager } = await import("../src/manager.ts");
+  const runtime = createTerminalRuntime();
+  const app = harness(
+    createBackgroundTerminalsExtension({
+      resolveShellSettings: () => ({}),
+      createRuntime: () => runtime,
+    }),
+  );
+  const emit = async (type: string, fields = {}) => {
+    const replies = [];
+    for (const handler of app.handlers.get(type) ?? []) {
+      const reply = await handler({ type, ...fields }, app.ctx);
+      if (reply?.message) replies.push(reply.message);
+    }
+    return replies;
+  };
+  const start = async (label: string) => {
+    const result = await app.tools
+      .get("bash")
+      .execute(
+        label,
+        { command: command(`setTimeout(() => console.log("${label}"), 400)`), yield_time_ms: 250 },
+        undefined,
+        undefined,
+        app.ctx,
+      );
+    assert.equal(result.details.yielded, true);
+    return result.details.id as string;
+  };
+  try {
+    const manager = await runtime.runPromise(TerminalManager);
+    await emit("agent_start");
+    const early = await start("early");
+    assert.ok(await pollUntil(() => manager.view.get(early)?.status === "done"));
+    const late = await start("late");
+    app.ctx.signal = AbortSignal.abort();
+    await emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+    await emit("agent_settled", { aborted: true });
+    app.ctx.signal = undefined;
+    assert.ok(await pollUntil(() => manager.view.get(late)?.status === "done"));
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    assert.equal(app.messages.length, 0, "neither result wakes the interrupted agent");
+
+    assert.deepEqual(await emit("before_agent_start", { messageType: "custom" }), []);
+    await emit("agent_start");
+    await emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
+    await emit("agent_before_settle", { outcome: "completed" });
+    await emit("agent_settled", { aborted: false });
+    assert.equal(app.messages.length, 0);
+
+    const messages = await emit("before_agent_start", { messageType: "user" });
+    assert.equal(messages.length, 1);
+    assert.deepEqual(messages[0].details.ids, [early, late]);
+    assert.deepEqual(await emit("before_agent_start", { messageType: "user" }), []);
+    await start("resumed");
+    assert.ok(await pollUntil(() => app.messages.length === 1));
+    assert.match(app.messages[0].message.content, /resumed/);
+    assert.deepEqual(app.messages[0].options, { deliverAs: "steer", triggerTurn: true });
   } finally {
     await app.shutdown();
   }
@@ -1550,22 +1607,19 @@ function markNested(app: ReturnType<typeof harness>, toolCallId: string, toolNam
   }
 }
 
-test("a Code Mode bash call waits for exit and ignores yield_time_ms", async () => {
+test("a Code Mode bash call returns final output before its default deadline", async () => {
   const app = harness();
   try {
-    // Session data: scripts lost 26% of their bash results to the
-    // background. A script has no other work, so it waits for the exit.
     markNested(app, "script/1", "bash");
-    const nested = await app.tools.get("bash").execute(
-      "script/1",
-      {
-        command: command('setTimeout(() => console.log("nested-done"), 1_500)'),
-        yield_time_ms: 250,
-      },
-      undefined,
-      undefined,
-      app.ctx,
-    );
+    const nested = await app.tools
+      .get("bash")
+      .execute(
+        "script/1",
+        { command: command('setTimeout(() => console.log("nested-done"), 1_500)') },
+        undefined,
+        undefined,
+        app.ctx,
+      );
     assert.equal(nested.details?.status, "done");
     assert.equal(nested.details?.yielded, false);
     assert.equal(nested.structuredContent.exit_code, 0);
@@ -1585,6 +1639,140 @@ test("a Code Mode bash call waits for exit and ignores yield_time_ms", async () 
       );
     assert.equal(top.details?.status, "running");
     assert.match(top.content[0].text, /after a later tool call — keep working/);
+  } finally {
+    await app.shutdown();
+  }
+});
+
+test("Code Mode default deadline rejects with a usable ID and keeps the command alive", async () => {
+  const app = harness(
+    createBackgroundTerminalsExtension({ resolveShellSettings: () => ({}), codeModeWaitMs: 250 }),
+  );
+  try {
+    markNested(app, "script/1", "bash");
+    const id = await app.tools
+      .get("bash")
+      .execute(
+        "script/1",
+        {
+          command: command('setTimeout(()=>console.log("completed once"),1100)'),
+          timeout: 15,
+        },
+        undefined,
+        undefined,
+        app.ctx,
+      )
+      .then(
+        () => assert.fail("partial output must never look like a final result"),
+        (error: Error) => {
+          assert.match(error.message, /Code Mode wait expired.*terminal_wait.*terminal_stop/);
+          return error.message.match(/bt-[a-f0-9]+-\d+/)?.[0];
+        },
+      );
+    assert.ok(id);
+    const waited = await app.tools
+      .get("terminal_wait")
+      .execute("collect", { ids: [id] }, undefined, undefined, app.ctx);
+    assert.match(waited.structuredContent.text, /completed once/);
+    assert.equal(waited.structuredContent.settled[0].status, "done");
+  } finally {
+    await app.shutdown();
+  }
+});
+
+test("overlapping waits claim an exit once", async () => {
+  const app = harness();
+  try {
+    const started = await app.tools.get("bash").execute(
+      "source",
+      {
+        command: command('setTimeout(()=>console.log("only-once"),1000)'),
+        yield_time_ms: 250,
+        timeout: 15,
+      },
+      undefined,
+      undefined,
+      app.ctx,
+    );
+    const id = started.structuredContent.terminal_id;
+    const results = await Promise.all(
+      ["first", "second"].map(
+        async (name) =>
+          (
+            await app.tools
+              .get("terminal_wait")
+              .execute(name, { ids: [id] }, undefined, undefined, app.ctx)
+          ).structuredContent,
+      ),
+    );
+    assert.deepEqual(
+      results.flatMap((r) => r.settled).map((r) => r.id),
+      [id],
+    );
+    assert.deepEqual(
+      results.flatMap((r) => r.alreadyReported),
+      [id],
+    );
+    assert.equal(results.filter((r) => r.text.includes("only-once")).length, 1);
+    assert.equal(app.messages.length, 0);
+  } finally {
+    await app.shutdown();
+  }
+});
+
+test("Code Mode includes paths of files changed during a foreground command", async () => {
+  const app = harness();
+  try {
+    markNested(app, "script/1", "bash");
+    let changed: Promise<void> | undefined;
+    const result = await app.tools.get("bash").execute(
+      "script/1",
+      {
+        command: command('setTimeout(()=>console.log("done"),500)'),
+        timeout: 15,
+      },
+      undefined,
+      () => {
+        changed ??= emitToolResult(app, "edit", "src/touched.ts");
+      },
+      app.ctx,
+    );
+    await changed;
+    assert.deepEqual(result.structuredContent.changed_files, ["src/touched.ts"]);
+  } finally {
+    await app.shutdown();
+  }
+});
+
+test("Code Mode can request a background terminal and collect its result once", async () => {
+  const app = harness();
+  try {
+    markNested(app, "script/1", "bash");
+    const started = await app.tools.get("bash").execute(
+      "script/1",
+      {
+        command: command('setTimeout(() => console.log("late-output"), 1_000)'),
+        yield_time_ms: 250,
+        timeout: 15,
+      },
+      undefined,
+      undefined,
+      app.ctx,
+    );
+    const { status, terminal_id: id } = started.structuredContent;
+    assert.equal(status, "running");
+    assert.equal(typeof id, "string");
+    assert.equal("exit_code" in started.structuredContent, false);
+
+    const wait = app.tools.get("terminal_wait");
+    const result = await wait.execute("script/2", { ids: [id] }, undefined, undefined, app.ctx);
+    assert.equal(result.structuredContent.settled[0].id, id);
+    assert.equal(result.structuredContent.settled[0].exitCode, 0);
+    assert.match(result.structuredContent.text, /late-output/);
+    const again = await wait.execute("script/3", { ids: [id] }, undefined, undefined, app.ctx);
+    assert.deepEqual(again.structuredContent.settled, []);
+    assert.deepEqual(again.structuredContent.alreadyReported, [id]);
+    assert.equal(app.messages.length, 0);
   } finally {
     await app.shutdown();
   }
@@ -1684,7 +1872,8 @@ test("bash returns structuredContent on every managed result for Code Mode scrip
     assert.match(bigSc.output as string, /bytes omitted/);
     // Pi's documented contract for scripts is 1 MiB in equal halves, not the
     // 64 KiB the settled in-memory view is compacted to for the model.
-    assert.equal(Buffer.byteLength(bigSc.output as string), 1024 * 1024 + 35);
+    const outputBytes = Buffer.byteLength(bigSc.output as string);
+    assert.ok(outputBytes <= 1024 * 1024 && outputBytes >= 1024 * 1024 - 64);
     // As in Pi's built-in bash, a truncated result names the full log.
     assert.equal(fs.statSync(bigSc.full_output_path as string).size, 3 * 1024 * 1024);
     assert.equal("full_stderr_path" in bigSc, false);
@@ -1741,7 +1930,7 @@ test("the 1 MiB structured cap covers stdout and stderr together", async () => {
     const output = sc.output as string;
     assert.equal(sc.truncated, true);
     assert.ok(
-      Buffer.byteLength(output) <= 1024 * 1024 + 64,
+      Buffer.byteLength(output) <= 1024 * 1024,
       `output must stay within the 1 MiB budget, got ${Buffer.byteLength(output)}`,
     );
     // stderr still reaches the script, named rather than silently dropped.
@@ -1777,12 +1966,17 @@ test("structured bash output keeps 1 MiB in equal halves for scripts", async () 
     assert.ok(match, "output has an omission marker");
     const [, headPart, omitted, tailPart] = match;
     assert.equal(sc.truncated, true);
-    assert.equal(headPart!.length, 512 * 1024, "head is half the budget");
-    assert.equal(tailPart!.length, 512 * 1024, "tail is the other half");
+    assert.equal(
+      headPart!.length,
+      tailPart!.length,
+      "the two sides share the available bytes equally",
+    );
+    assert.ok(headPart!.length >= 512 * 1024 - 32);
+    assert.ok(Buffer.byteLength(output) <= 1024 * 1024, "including the omission marker");
     assert.ok(headPart!.startsWith("A"), "head starts at the beginning");
     assert.ok(tailPart!.endsWith("B"), "tail ends at the end");
     // The marker states exactly how many bytes were dropped.
-    assert.equal(Number(omitted), bytes - 1024 * 1024);
+    assert.equal(Number(omitted), bytes - headPart!.length - tailPart!.length);
   } finally {
     await app.shutdown();
   }
