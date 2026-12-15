@@ -43,7 +43,7 @@ warning is expected.
 | `timeout` | The maximum run time in seconds. At this time, the extension stops the full process tree. There is no default limit. |
 | `working_dir` | The directory for the command. The default is the session directory. A `cd` command alone has no effect on later calls. |
 | `title` | A short label for `/ps`. The default label comes from the command, without a `D=/path;` or `cd /path &&` prefix. |
-| `yield_time_ms` | The initial wait in milliseconds. The default is 10,000 ms. A value below 250 ms or above 300,000 ms changes to the nearest limit. A call from a Code Mode script does not use this value. |
+| `yield_time_ms` | The initial wait in milliseconds. The default is 10,000 ms. A value below 250 ms or above 300,000 ms changes to the nearest limit. Code Mode waits up to 60 seconds by default. Set this value to receive a running result instead of an error at the deadline. |
 
 ### Sequence for each call
 
@@ -135,8 +135,8 @@ this purpose.
 - If a result waits for delivery, the tool returns that result immediately.
   The `running` field still names the other background terminals that run,
   because the default target is all of them.
-- The tool returns the result in place of the later message. The extension
-  does not send that result again.
+- Only one caller receives the result. Other calls waiting for the same
+  terminal get its ID in `alreadyReported`. No later message repeats it.
 - The timeout or Esc stops the wait. They do not stop a terminal. A terminal
   that stops at the same moment as the Esc still sends its result: the wait
   returns it, or the extension sends the usual message.
@@ -183,23 +183,31 @@ script. The script has no timers.
 
 - In a script, `bash` returns an object. It has the fields of the built-in
   tool: `output`, `truncated`, `exit_code`, and `wall_time_seconds`. It also
-  has the fields `terminal_id` and `status`.
+  has the fields `terminal_id` and `status`. If a file changed through
+  `edit` or `write` during execution, `changed_files` lists the paths relative
+  to the working directory.
 - In a script, a non-zero exit does not cause an exception in `bash`. Examine
   `exit_code` or `status` instead.
 - `exit_code` is not present while the command runs. It is also not present
   after a signal or a timeout stops the command.
 - `output` contains stdout and then stderr. It holds up to 1 MiB together,
-  the same limit as the built-in tool. Longer output keeps its first and last
-  512 KiB around a `[... N bytes omitted ...]` marker, and `truncated` is
-  true. A stream that is still running has no complete log file, so
-  `output` holds the bounded in-memory view instead.
+  including separators and omission markers. If output exceeds the limit,
+  `truncated` is true. The tool keeps the beginning and end where space
+  permits. Stdout has priority when both streams are large.
 - When stdout is truncated, `full_output_path` is the path of its full log.
   When stderr is truncated, `full_stderr_path` is the path of its full log.
-- In a script, `bash` waits until the command stops. It does not use
-  `yield_time_ms`. A script has no other work, and a background result goes to
-  the model, not to the script.
+- If you omit `yield_time_ms`, the call waits up to 60 seconds for final
+  output. If the command still runs, the promise rejects with an error
+  containing the terminal ID. Use that ID to wait or stop the command.
+  Running it again could repeat its side effects.
+- Set `yield_time_ms` explicitly to handle early returns in the script.
+  If `status` is `"running"`, the output is partial.
+  Pass `terminal_id` to `terminal_wait` to collect the result, or return the
+  ID to the model. The script receives no automatic follow-up.
+- Set `timeout` in seconds to stop a command that can hang. This limit also
+  applies after the command moves to the background.
 - If Esc or the script timeout stops this wait, the command continues in the
-  background. Its result then comes to the model as a usual message.
+  background. After a user interrupt the result waits for the next user prompt.
 - Start a server with a top-level `bash` call, not in a script.
 - A script can start more than 8 commands, for example with `Promise.all`.
   The extension runs a maximum of 8 at the same time. The other calls wait.
@@ -233,7 +241,7 @@ correct procedure.
   `cd packages/x` and `export FOO=1`. The shell stops after each call, so the
   change has no effect. The error tells you to use `working_dir`.
 - **The same command again.** The extension refuses a command that is
-  identical to an active command in the same directory. A second copy can
+  identical to a queued, starting or running command in the same directory. A second copy can
   cause all side effects two times.
 - **A long `sleep`.** The extension refuses a `sleep N` command of 10 seconds
   or more while a background terminal runs. An `echo` after the sleep does not
@@ -254,7 +262,9 @@ When one or more background terminals run, a status line shows above the
 editor. The `/ps` command opens a full-screen view with two levels.
 
 1. **List.** This level shows all terminals. The newest terminal is at the
-   top.
+   top. Running rows show time since the last output and remaining runtime
+   where space permits. After 60 seconds of silence the activity label changes
+   color. Silence alone never stops a command.
    - `↑`/`↓` or `j`/`k`: Select a terminal.
    - `Enter`: Open the terminal.
    - `x`: Stop the selected terminal.
@@ -262,7 +272,8 @@ editor. The `/ps` command opens a full-screen view with two levels.
 2. **Detail.** This level has three tabs: **Info**, **stdout**, and
    **stderr**.
    - **Info** shows the full data of the call: command, directory, PID,
-     status, times, timeout, exit status, output sizes, log paths, and errors.
+     status, queue time, start time, last output, remaining runtime, exit
+     status, output sizes, log paths, and errors.
    - `t`, `←`/`→`, or `h`/`l`: Change the tab.
    - `↑`/`↓`, `PgUp`/`PgDn`, `g`/`G`: Scroll the output.
    - `x`: Stop the terminal.

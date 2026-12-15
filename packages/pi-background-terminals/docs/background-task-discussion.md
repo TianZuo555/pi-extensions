@@ -161,15 +161,19 @@ saw the result. This occurred in 63 of 66 such reports. During a run, the
 extension now keeps the results until `turn_end`. A `terminal_wait` in the
 batch returns them. Otherwise, one message at the turn boundary contains them.
 
-## Follow-up: `bash` in Code Mode runs in the foreground
+## Follow-up: Limit the default Code Mode wait
 
 The same review found that 178 of 688 Code Mode scripts with `bash` ended
 while a command still ran. These scripts did not get the output. Only 13 of
-them checked the status or called `terminal_wait`. A script has no other work
-during the wait, and a background result goes to the model, not to the
-script. Thus a `bash` call from a script now waits until the command stops,
-and it does not use `yield_time_ms`. If Esc or the script timeout stops the
-wait, the command continues in the background as before.
+them checked the status or called `terminal_wait`. We therefore kept the
+final output in the script by waiting for exit.
+
+Ignoring an explicit `yield_time_ms` also blocked a script when Chrome wrote
+a screenshot but stayed open. The default wait now rejects after 60 seconds
+with the ID of the running terminal. This prevents a script that expects final
+output from processing a partial result as a completed command. A script that
+sets `yield_time_ms` explicitly must handle `running`. Only the command's
+`timeout` sets a runtime limit.
 
 ## Follow-up: log paths replace `terminal_log_read`
 
