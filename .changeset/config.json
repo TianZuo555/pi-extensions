@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/@changesets/config@4.0.0/schema.json",
   "baseBranch": "main",
   "access": "public",
-  "format": "auto",
+  "format": false,
   "changelog": [
     "@changesets/changelog-github",
     { "repo": "TianZuo555/pi-extensions" }
