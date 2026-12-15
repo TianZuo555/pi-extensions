@@ -180,6 +180,40 @@ test("syncs ignored and untracked .pi and .env* files from main to linked worktr
   assert.deepEqual(explicit?.copied, [".pi/extensions/node_modules/pkg/index.js"]);
 });
 
+test("finds default files inside collapsed ignored directories without copying siblings", async (t) => {
+  const { main, worktree } = createRepoWithWorktree(t);
+  write(path.join(main, "config/.env.local"), "LOCAL=1\n");
+  write(path.join(main, "config/.pi/settings.json"), "{}\n");
+  write(path.join(main, "config/app/.pi/skills/test/SKILL.md"), "# skill\n");
+  write(path.join(main, "config/app/.envrc"), "main\n");
+  write(path.join(worktree, "config/app/.envrc"), "worktree\n");
+  write(path.join(main, "config/other.json"));
+  write(path.join(main, "config/node_modules/pkg/.env"));
+  write(path.join(main, "config/.pi/node_modules/pkg/index.js"));
+  write(path.join(main, "config/.env.venv/bin/python"));
+
+  const result = await syncWorktreeFiles({ cwd: worktree, exec: realGitExec });
+  assert.deepEqual(result?.copied, [
+    "config/.env.local",
+    "config/.pi/settings.json",
+    "config/app/.pi/skills/test/SKILL.md",
+  ]);
+  assert.equal(readFileSync(path.join(worktree, "config/.env.local"), "utf8"), "LOCAL=1\n");
+  assert.equal(readFileSync(path.join(worktree, "config/app/.envrc"), "utf8"), "worktree\n");
+
+  write(path.join(main, "config/app/.env.test"), "TEST=1\n");
+  const extra = await syncWorktreeFiles({
+    cwd: worktree,
+    exec: realGitExec,
+    extraPaths: ["config/*.json", "config/node_modules/pkg/.env"],
+  });
+  assert.deepEqual(extra?.copied, [
+    "config/app/.env.test",
+    "config/node_modules/pkg/.env",
+    "config/other.json",
+  ]);
+});
+
 test("never overwrites existing files in the linked worktree and merges partially tracked .pi", async (t) => {
   const base = mkdtempSync(path.join(os.tmpdir(), "pi-rex-merge-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));

@@ -382,28 +382,34 @@ export async function syncWorktreeFiles(
   const copied: string[] = [];
   const result = { mainRoot, worktreeRoot, copied };
 
-  // Git can report an ignored directory as a single entry. Expand it only
-  // when a configured rule can match it or when it is a default .pi path.
+  const extraRules = compileExtraPatterns(input.extraPaths ?? []);
+  // Without --exclude-standard, --others includes both ignored and untracked files.
+  // Ask Git for individual defaults so an ignored ancestor cannot hide a match.
+  const listFiles = async (args: string[]): Promise<string[]> => {
+    const entries = await input.exec("git", ["ls-files", "--others", "-z", ...args], gitOptions);
+    return entries.code === 0 ? parseNulList(entries.stdout) : [];
+  };
+  let defaults: string[];
   let ignoredRaw: string[];
   let untrackedRaw: string[];
   let context: CopyContext;
   try {
-    const [ignoredResult, untrackedResult, trackedResult, stagedDeletions, pathConfig] =
+    const [defaultFiles, ignored, untracked, trackedResult, stagedDeletions, pathConfig] =
       await Promise.all([
-        input.exec(
-          "git",
-          [
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            "--no-empty-directory",
-            "-z",
-          ],
-          gitOptions,
-        ),
-        input.exec("git", ["ls-files", "--others", "--exclude-standard", "-z"], gitOptions),
+        listFiles([
+          "--exclude=node_modules/",
+          "--exclude=.env*/",
+          "--",
+          ":(glob)**/.env*",
+          ":(glob)**/.pi",
+          ":(glob)**/.pi/**",
+        ]),
+        // Explicit rules can include dependencies. Keep ignored directories collapsed
+        // here so a custom glob only expands directories it can match.
+        extraRules.length
+          ? listFiles(["--ignored", "--exclude-standard", "--directory", "--no-empty-directory"])
+          : [],
+        extraRules.length ? listFiles(["--exclude-standard"]) : [],
         input.exec("git", ["ls-files", "--cached", "-z"], destinationOptions),
         input.exec(
           "git",
@@ -418,8 +424,9 @@ export async function syncWorktreeFiles(
       ]);
     if (trackedResult.code !== 0 || stagedDeletions.code !== 0 || pathConfig.code > 1)
       return result;
-    ignoredRaw = ignoredResult.code === 0 ? parseNulList(ignoredResult.stdout) : [];
-    untrackedRaw = untrackedResult.code === 0 ? parseNulList(untrackedResult.stdout) : [];
+    defaults = defaultFiles;
+    ignoredRaw = ignored;
+    untrackedRaw = untracked;
 
     const config = pathConfig.stdout.split(/\r?\n/);
     const ignoreCase = config.includes("core.ignorecase true");
@@ -453,7 +460,7 @@ export async function syncWorktreeFiles(
   }
 
   const ignoredDirs = new Set<string>();
-  const candidates = new Set<string>();
+  const candidates = new Set(defaults);
   for (const entry of ignoredRaw) {
     if (entry.endsWith("/")) {
       const clean = entry.replace(/\/+$/, "");
@@ -469,7 +476,6 @@ export async function syncWorktreeFiles(
     candidates.add(entry.replace(/\/+$/, ""));
   }
 
-  const extraRules = compileExtraPatterns(input.extraPaths ?? []);
   const targets = new Map<string, SyncMode>();
   for (const candidate of candidates) {
     if (extraRules.some((rule) => matchesCompiled(candidate, rule))) {
