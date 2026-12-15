@@ -43,8 +43,12 @@ export interface TerminalSnapshot {
   /** Undefined only if spawn itself failed before a pid was assigned. */
   readonly pid?: number;
   readonly status: TerminalStatus;
-  /** Date.now() at spawn. */
+  /** Time of the request before waiting for an execution slot. */
+  readonly queuedAt?: number;
+  /** Time of process spawn. */
   readonly createdAt: number;
+  /** Last stdout or stderr chunk, absent until the first output. */
+  readonly lastOutputAt?: number;
   /** Date.now() at settle (exit/kill). */
   readonly settledAt?: number;
   /** True once the initial foreground wait ended (timeout or abort) with the
@@ -66,6 +70,10 @@ export interface TerminalSnapshot {
 export function formatElapsed(snap: TerminalSnapshot) {
   const end = snap.settledAt ?? Date.now();
   const totalSeconds = Math.max(0, Math.round((end - snap.createdAt) / 1000));
+  return formatDuration(totalSeconds);
+}
+
+export function formatDuration(totalSeconds: number) {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return minutes > 0 ? `${minutes}m${seconds.toString().padStart(2, "0")}s` : `${seconds}s`;

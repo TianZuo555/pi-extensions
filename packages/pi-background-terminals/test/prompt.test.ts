@@ -39,6 +39,11 @@ test("bash metadata states the managed-shell contract concisely", () => {
   assert.doesNotMatch(BASH_TOOL_DESCRIPTION, /short yield_time_ms/);
   assert.match(BASH_TOOL_DESCRIPTION, /Keep the default yield_time_ms/);
   assert.match(BASH_PARAMETER_DESCRIPTIONS.yieldTimeMs, /servers and watchers/);
+  assert.match(
+    BASH_PARAMETER_DESCRIPTIONS.yieldTimeMs,
+    /Code Mode defaults to a 60s wait, then rejects with terminal_id/,
+  );
+  assert.match(BASH_PARAMETER_DESCRIPTIONS.yieldTimeMs, /running/);
   // The classic footgun: `cmd &` dies with the shell, so servers need their
   // own call (which auto-yields).
   assert.match(BASH_TOOL_DESCRIPTION, /`cmd &` dies with its shell/);

@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   openTerminalPicker,
+  terminalActivity,
   buildTerminalInvocationInfo,
   cycleTerminalDetailTab,
   DEFAULT_TERMINAL_DETAIL_TAB,
@@ -245,6 +246,24 @@ test("terminal detail tabs start on Info and cycle before stdout/stderr", () => 
   assert.equal(cycleTerminalDetailTab("info", -1), "stderr");
 });
 
+test("activity shows silence and remaining runtime independently of queue time", () => {
+  const live = { status: "running" as const, createdAt: 6000, queuedAt: 1000, timeoutMs: 90000 };
+  assert.deepEqual(terminalActivity(live, 66000), {
+    output: "no output 1m00s",
+    quiet: true,
+    remaining: "30s",
+  });
+  assert.deepEqual(terminalActivity({ ...live, lastOutputAt: 64000 }, 66000), {
+    output: "last output 2s ago",
+    quiet: false,
+    remaining: "30s",
+  });
+  assert.equal(
+    terminalActivity({ ...live, status: "done", settledAt: 7000 }, 99000).remaining,
+    undefined,
+  );
+});
+
 test("invocation info includes execution metadata but not captured output", () => {
   const info = buildTerminalInvocationInfo({
     id: "bt-7",
@@ -253,6 +272,8 @@ test("invocation info includes execution metadata but not captured output", () =
     cwd: "/tmp/project",
     pid: 123,
     status: "done",
+    queuedAt: Date.parse("2025-12-31T23:59:59.000Z"),
+    lastOutputAt: Date.parse("2026-01-01T00:00:01.000Z"),
     createdAt: Date.parse("2026-01-01T00:00:00.000Z"),
     settledAt: Date.parse("2026-01-01T00:00:02.000Z"),
     timeoutMs: 5_000,
@@ -275,6 +296,8 @@ test("invocation info includes execution metadata but not captured output", () =
   });
 
   assert.match(info, /id: bt-7/);
+  assert.match(info, /queued: .*1000ms/);
+  assert.match(info, /last output: 2026-01-01T00:00:01/);
   assert.match(info, /working directory: \/tmp\/project/);
   assert.match(info, /started: 2026-01-01T00:00:00.000Z/);
   assert.match(info, /settled: 2026-01-01T00:00:02.000Z/);

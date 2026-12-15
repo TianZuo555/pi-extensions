@@ -48,7 +48,8 @@ import {
   MAX_SPILL_BYTES_PER_STREAM,
   MAX_TERMINAL_WAIT_SECONDS,
 } from "./constants.ts";
-import { TERMINAL_ERRORS } from "./prompt.ts";
+import { TERMINAL_ERRORS, duplicateCommandError } from "./prompt.ts";
+import { findDuplicateRunning } from "./command-shape.ts";
 const ERROR_TEXT_MAX_LENGTH = 4_096;
 const WIN32_CHILD_PATH = fileURLToPath(new URL("./win32-child.mjs", import.meta.url));
 
@@ -141,6 +142,7 @@ interface MutableSnapshot extends TerminalSnapshot {
   status: TerminalStatus;
   pid?: number;
   settledAt?: number;
+  lastOutputAt?: number;
   yielded?: boolean;
   exitCode?: number;
   signal?: string;
@@ -796,7 +798,30 @@ const makeManager = (timings: TerminalManagerTimings) =>
       }
     };
 
+    // Claim the command before waiting for capacity, including asynchronous
+    // Windows job creation. The registry takes over once the child is visible.
+    const starting = new Set<string>();
     const start = (options: StartOptions) =>
+      Effect.suspend(() => {
+        const key = JSON.stringify([options.cwd, options.command]);
+        const running = findDuplicateRunning(listNewestFirst(), options.command, options.cwd);
+        if (running || starting.has(key)) {
+          return new SpawnError({
+            message: running ? duplicateCommandError(running) : TERMINAL_ERRORS.duplicateStart,
+            fallbackSafe: false,
+          });
+        }
+        starting.add(key);
+        return startReserved(options, Date.now()).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              starting.delete(key);
+            }),
+          ),
+        );
+      });
+
+    const startReserved = (options: StartOptions, queuedAt: number) =>
       Effect.gen(function* () {
         // Reserve synchronously (before the first yield inside doStart) so
         // parallel tool calls cannot race past the cap.
@@ -890,6 +915,7 @@ const makeManager = (timings: TerminalManagerTimings) =>
             },
           });
 
+          const createdAt = Date.now();
           const childPid = child.pid;
           if (childPid) detachedChildren.track(childPid);
 
@@ -917,7 +943,8 @@ const makeManager = (timings: TerminalManagerTimings) =>
             cwd: options.cwd,
             pid: child.pid,
             status: "running",
-            createdAt: Date.now(),
+            queuedAt,
+            createdAt,
             timeoutMs: options.timeoutMs,
             get stdout() {
               return stdoutBuf.view();
@@ -957,11 +984,13 @@ const makeManager = (timings: TerminalManagerTimings) =>
           // chunk boundaries.
           child.stdout?.setEncoding("utf8");
           child.stdout?.on("data", (chunk: string) => {
+            snapshot.lastOutputAt = Date.now();
             if (!stdoutBuf.push(chunk)) child.stdout?.pause();
             notify(id);
           });
           child.stderr?.setEncoding("utf8");
           child.stderr?.on("data", (chunk: string) => {
+            snapshot.lastOutputAt = Date.now();
             if (!stderrBuf.push(chunk)) child.stderr?.pause();
             notify(id);
           });

@@ -17,7 +17,8 @@ import type {
 import { formatSize } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { formatElapsed, formatExit, type TerminalSnapshot } from "../domain.ts";
+import { formatDuration, formatElapsed, formatExit, type TerminalSnapshot } from "../domain.ts";
+import { QUIET_OUTPUT_MS } from "../constants.ts";
 import type { TerminalReadModel } from "../manager.ts";
 import { createOutputLineCache, sanitizeText } from "./output-view.ts";
 import { createSpillSource, type SpillSource } from "./spill-source.ts";
@@ -80,15 +81,42 @@ export function cycleTerminalDetailTab(
   );
 }
 
+/** Silence is informational. Only the command timeout can stop a quiet job. */
+export function terminalActivity(
+  snap: Pick<TerminalSnapshot, "createdAt" | "lastOutputAt" | "settledAt" | "timeoutMs" | "status">,
+  now = Date.now(),
+) {
+  const idle = Math.max(0, (snap.settledAt ?? now) - (snap.lastOutputAt ?? snap.createdAt));
+  const remaining =
+    snap.timeoutMs === undefined || snap.status !== "running"
+      ? undefined
+      : Math.max(0, Math.ceil((snap.createdAt + snap.timeoutMs - now) / 1000));
+  const age = formatDuration(Math.floor(idle / 1000));
+  return {
+    output: snap.lastOutputAt === undefined ? `no output ${age}` : `last output ${age} ago`,
+    quiet: snap.status === "running" && idle >= QUIET_OUTPUT_MS,
+    remaining: remaining === undefined ? undefined : formatDuration(remaining),
+  };
+}
+
 /** Output-free invocation metadata used by the default detail tab. */
 export function buildTerminalInvocationInfo(snap: TerminalSnapshot): string {
+  const activity = terminalActivity(snap);
   const lines = [
     `id: ${snap.id}`,
     `title: ${oneLine(snap.title)}`,
     `status: ${snap.status}`,
     `pid: ${snap.pid ?? "?"}`,
     `working directory: ${snap.cwd}`,
+    ...(snap.queuedAt === undefined
+      ? []
+      : [`queued: ${new Date(snap.queuedAt).toISOString()} (${snap.createdAt - snap.queuedAt}ms)`]),
     `started: ${new Date(snap.createdAt).toISOString()}`,
+    `last output: ${snap.lastOutputAt === undefined ? "none" : new Date(snap.lastOutputAt).toISOString()}`,
+    ...(snap.status === "running"
+      ? [`activity: ${activity.output}${activity.quiet ? " (quiet)" : ""}`]
+      : []),
+    ...(activity.remaining === undefined ? [] : [`time left: ${activity.remaining}`]),
     `elapsed: ${formatElapsed(snap)}`,
     `timeout: ${snap.timeoutMs === undefined ? "none" : `${snap.timeoutMs / 1000}s`}`,
     `exit: ${snap.status === "running" ? "-" : formatExit(snap)}`,
@@ -96,7 +124,7 @@ export function buildTerminalInvocationInfo(snap: TerminalSnapshot): string {
     `stderr: ${formatSize(snap.stderr.totalBytes)}${snap.stderr.spillPath ? ` · full log: ${snap.stderr.spillPath}` : ""}`,
   ];
   if (snap.settledAt !== undefined) {
-    lines.splice(6, 0, `settled: ${new Date(snap.settledAt).toISOString()}`);
+    lines.push(`settled: ${new Date(snap.settledAt).toISOString()}`);
   }
   if (snap.errorText) lines.push(`error: ${oneLine(snap.errorText)}`);
   lines.push("", "command:", snap.command);
@@ -357,10 +385,16 @@ class TerminalDashboard implements Component {
         : theme.fg("text", oneLine(snap.title));
       const left = ` ${marker} ${statusGlyph(snap, theme)} ${title} ${theme.fg("dim", snap.id)}`;
 
-      // Right: pid · elapsed · exit/status
+      const activity = terminalActivity(snap);
       const dot = theme.fg("dim", " · ");
       const rightParts = [
-        theme.fg("muted", `pid ${snap.pid ?? "?"}`),
+        ...(width >= 92 ? [theme.fg("muted", `pid ${snap.pid ?? "?"}`)] : []),
+        ...(snap.status === "running" && (width >= 66 || activity.quiet)
+          ? [theme.fg(activity.quiet ? "warning" : "muted", activity.output)]
+          : []),
+        ...(activity.remaining !== undefined && width >= 80
+          ? [theme.fg("muted", `${activity.remaining} left`)]
+          : []),
         theme.fg("muted", formatElapsed(snap)),
         snap.status === "running" ? statusWord(snap, theme) : theme.fg("muted", formatExit(snap)),
       ];

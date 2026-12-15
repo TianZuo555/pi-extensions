@@ -11,6 +11,7 @@ import {
 import { formatElapsed, formatExit, type TerminalSnapshot } from "./domain.ts";
 import {
   DEFAULT_YIELD_TIME_MS,
+  CODE_MODE_WAIT_MS,
   MAX_RUNNING,
   MAX_SLOT_WAIT_MS,
   MAX_YIELD_TIME_MS,
@@ -43,14 +44,13 @@ const RESULT_STDERR_MAX_LINES = 20;
 // State the non-standard shell contract once. Parameter descriptions only
 // explain their own values; runtime errors provide detailed recovery on demand.
 export const BASH_TOOL_DESCRIPTION =
-  "Run Bash in a fresh shell — no interactive stdin; use working_dir, not a standalone cd. " +
-  "Returns output within the initial wait, else a background terminal id; its result arrives at a later tool call. " +
-  "Keep the default yield_time_ms for tests and builds; an early yield only adds a terminal_wait call. " +
-  "Continue independent work while it runs. " +
-  "Use terminal_wait when you need the result or have no other work. " +
+  "Run Bash in a fresh shell, no interactive stdin. Use working_dir instead of cd. " +
+  "Returns output or a background terminal id. Its result arrives at a later tool call. " +
+  "Keep the default yield_time_ms for tests and builds. " +
+  "Work in parallel or use terminal_wait for the result. " +
   "Do not use sleep or repeated log reads to wait for completion. " +
-  "`cmd &` dies with its shell — give a server its own call instead. " +
-  "Wait on CI or deploys with one blocking command (`gh run watch`, an `until` loop). " +
+  "`cmd &` dies with its shell. Run servers separately. " +
+  "Use one blocking CI or deploy command (e.g. `gh run watch`). " +
   `yield_time_ms sets the wait; timeout kills the process tree; at most ${MAX_RUNNING} commands run at once; extra calls queue.`;
 
 export const BASH_PROMPT_SNIPPET = "Run Bash; long commands yield and notify on exit";
@@ -58,10 +58,9 @@ export const BASH_PROMPT_SNIPPET = "Run Bash; long commands yield and notify on 
 export const BASH_PARAMETER_DESCRIPTIONS = {
   command: "Shell script to run.",
   title: "/ps label; default derived from command.",
-  workingDir:
-    "Working directory for the command, relative to session cwd or absolute; default session cwd.",
-  yieldTimeMs: `Initial wait in ms; default ${DEFAULT_YIELD_TIME_MS}, clamped to ${MIN_YIELD_TIME_MS}-${MAX_YIELD_TIME_MS}. Lower it only for servers and watchers.`,
-  timeout: "Hard runtime limit in seconds; no default.",
+  workingDir: "Working directory, relative to session cwd or absolute. Default is session cwd.",
+  yieldTimeMs: `Wait in ms. Top-level default ${DEFAULT_YIELD_TIME_MS}, clamped to ${MIN_YIELD_TIME_MS}-${MAX_YIELD_TIME_MS}. Lower for servers and watchers. Code Mode defaults to a ${CODE_MODE_WAIT_MS / 1000}s wait, then rejects with terminal_id. Explicit waits can return running.`,
+  timeout: "Hard runtime limit in seconds, no default. Set if a command can hang.",
 };
 
 export const TERMINAL_WAIT_TOOL_DESCRIPTION =
@@ -81,6 +80,7 @@ export const BASH_OUTPUT_FIELD_DESCRIPTIONS = {
   output:
     "stdout, then stderr. Holds up to 1 MiB; longer output keeps its first and last 512 KiB around an omitted-bytes marker.",
   truncated: "True when output omits bytes.",
+  changed_files: "Files edited or written during execution, relative to the working directory.",
   full_output_path: "Full stdout log, when stdout is truncated.",
   full_stderr_path: "Full stderr log, when stderr is truncated.",
   exit_code:
@@ -109,6 +109,10 @@ export const TERMINAL_STOP_TEXT = {
 
 export const TERMINAL_ERRORS = {
   emptyCommand: "command must not be empty.",
+  duplicateStart:
+    "This exact command is already queued or starting in this directory. The duplicate was not started.",
+  scriptWaitExpired: (id: string, ms: number) =>
+    `Code Mode wait expired after ${ms / 1000}s. Terminal ${id} is still running. Use terminal_wait or terminal_stop with this ID. Do not rerun the command.`,
   invalidTimeout: `timeout must be a finite number of seconds in (0, ${MAX_RUNTIME_TIMEOUT_SECONDS}].`,
   invalidDirectory: (cwd: string) => `working_dir is not a directory: ${cwd}`,
   shuttingDown: "Background terminal manager is shutting down.",
