@@ -24,6 +24,8 @@ overrides:
   body-parser: ^2.4.0
   undici: ^8.12.2
   fast-uri: ^3.1.9
+  # GHSA-rfgr-cjwv-66j6
+  semver: ^7.8.6
   "@hono/node-server": ^2.1.6
   qs: ^6.16.1
   minimatch: ^11.0.10

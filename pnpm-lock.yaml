@@ -13,6 +13,7 @@ overrides:
   body-parser: ^2.4.0
   undici: ^8.12.2
   fast-uri: ^3.1.9
+  semver: ^7.8.6
   '@hono/node-server': ^2.1.6
   qs: ^6.16.1
   minimatch: ^11.0.10
@@ -61,6 +62,25 @@ importers:
       typebox:
         specifier: ^1.4.8
         version: 1.4.8
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  packages/pi-apply-patch:
+    dependencies:
+      '@earendil-works/pi-coding-agent':
+        specifier: ^1.10.0
+        version: 1.10.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
+      typebox:
+        specifier: '*'
+        version: 1.4.7
+    devDependencies:
+      '@effect/language-service':
+        specifier: ^0.87.5
+        version: 0.87.5
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -2352,11 +2372,6 @@ packages:
   safer-buffer@2.1.2:
     resolution: {integrity: sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg==}
 
-  semver@7.8.5:
-    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
@@ -3106,7 +3121,7 @@ snapshots:
       minimatch: 11.0.12
       proper-lockfile: 4.1.2
       quickjs-wasi: 3.6.2
-      semver: 7.8.5
+      semver: 7.8.6
       typebox: 1.3.27
       undici: 8.12.3
       yaml: 2.9.0
@@ -4607,8 +4622,6 @@ snapshots:
   safe-buffer@5.2.1: {}
 
   safer-buffer@2.1.2: {}
-
-  semver@7.8.5: {}
 
   semver@7.8.6: {}
 
