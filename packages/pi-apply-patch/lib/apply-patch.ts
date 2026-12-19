@@ -565,6 +565,18 @@ function deriveUpdatedContent(
       if (oldIndex !== undefined) return source.lines[found + oldIndex];
       return { text, ending: source.preferredEnding };
     });
+    if (
+      !chunk.isEndOfFile &&
+      newLines.length > 0 &&
+      pattern.length > 0 &&
+      found + pattern.length === source.lines.length
+    ) {
+      const lastReplacedLine = source.lines[found + pattern.length - 1];
+      const lastNewLine = newLines.at(-1);
+      if (lastReplacedLine !== undefined && lastNewLine !== undefined) {
+        lastNewLine.ending = lastReplacedLine.ending;
+      }
+    }
     replacements.push({ start: found, oldLength: pattern.length, newLines });
     lineIndex = found + pattern.length;
   }
@@ -749,14 +761,26 @@ export async function applyPatch(
   const setState = (path: string, state: VirtualState) => virtualStates.set(path, state);
   const ensureParentAvailable = async (path: string): Promise<void> => {
     let parent = dirname(path);
+    const missingParents: string[] = [];
     while (true) {
       const state = await getState(parent);
-      if (state.kind === "directory") return;
+      if (state.kind === "directory") {
+        for (const missingParent of missingParents) {
+          setState(missingParent, { kind: "directory" });
+        }
+        return;
+      }
       if (state.kind === "file" || state.kind === "other") {
         throw new Error(`cannot create ${path}: parent ${parent} is ${stateDescription(state)}`);
       }
+      missingParents.push(parent);
       const next = dirname(parent);
-      if (next === parent) return;
+      if (next === parent) {
+        for (const missingParent of missingParents) {
+          setState(missingParent, { kind: "directory" });
+        }
+        return;
+      }
       parent = next;
     }
   };

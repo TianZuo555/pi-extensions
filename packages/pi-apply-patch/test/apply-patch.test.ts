@@ -122,6 +122,23 @@ test("preserves an unterminated final line when updating an earlier line", async
   });
 });
 
+test("preserves an unterminated final line when replacing it", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "replaced-unterminated.txt");
+    await writeFile(path, "one\ntwo", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: replaced-unterminated.txt
+@@
+-two
++three`),
+      directory,
+    );
+
+    assert.equal(await readFile(path, "utf8"), "one\nthree");
+  });
+});
+
 test("preserves existing line endings and adds at end of file", async () => {
   await withTempDirectory(async (directory) => {
     const path = join(directory, "crlf.txt");
@@ -204,6 +221,23 @@ test("preflights parent path conflicts", async () => {
           directory,
         ),
       /parent .* is a file/i,
+    );
+    await assert.rejects(() => stat(join(directory, "parent")), { code: "ENOENT" });
+  });
+});
+
+test("preflights virtual parent path conflicts", async () => {
+  await withTempDirectory(async (directory) => {
+    await assert.rejects(
+      () =>
+        applyPatch(
+          patch(`*** Add File: parent/child.txt
++child
+*** Add File: parent
++file`),
+          directory,
+        ),
+      /cannot add parent: path is a directory/i,
     );
     await assert.rejects(() => stat(join(directory, "parent")), { code: "ENOENT" });
   });
