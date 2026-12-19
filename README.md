@@ -18,6 +18,7 @@ Each extension has its own package and its own README under
 | [pi-ask-user](packages/pi-ask-user/README.md) | tool `ask_user` | Lets the model ask 1–5 single-choice questions in one form. |
 | [pi-usage](packages/pi-usage/README.md) | `/usage`, `/tokens` | Provider account usage (OpenAI via legacy Codex login, Copilot, Z.ai, DeepSeek, Xiaomi MiMo) plus a token/cost dashboard. |
 | [pi-background-terminals](packages/pi-background-terminals/README.md) | `/ps`, overrides tool `bash` | One no-stdin bash path: long commands yield to background and notify once. |
+| [pi-apply-patch](packages/pi-apply-patch/README.md) | overrides tool `edit` | Codex-style `apply_patch` patches for multi-file edits. |
 | [pi-edit-safe (deprecated)](packages/pi-edit-safe/README.md) | overrides tool `edit` | Historical stricter edit override; use Pi’s built-in `edit` tool. |
 | [pi-find](packages/pi-find/README.md) | overrides tools `grep`/`find` | Simple, bounded regex and file-glob search. |
 | [pi-subagents (deprecated)](packages/pi-subagents/README.md) | tool `subagent`, `/agents` | Historical isolated subagent runs; no longer recommended or actively developed. |

@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { applyPatch, parseApplyPatch } from "../lib/apply-patch.ts";
+
+function patch(body: string): string {
+  return `*** Begin Patch\n${body}\n*** End Patch`;
+}
+
+async function withTempDirectory(run: (directory: string) => Promise<void>): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), "pi-apply-patch-"));
+  try {
+    await run(directory);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test("parses Codex add, delete, update, move, and environment headers", () => {
+  const document = parseApplyPatch(
+    patch(`*** Environment ID: local
+*** Add File: new.txt
++hello
+*** Delete File: old.txt
+*** Update File: source.txt
+*** Move to: renamed.txt
+@@ section
+-old
++new`),
+  );
+
+  assert.equal(document.environmentId, "local");
+  assert.deepEqual(document.hunks, [
+    { kind: "add", path: "new.txt", contents: "hello\n" },
+    { kind: "delete", path: "old.txt" },
+    {
+      kind: "update",
+      path: "source.txt",
+      movePath: "renamed.txt",
+      chunks: [
+        {
+          changeContext: "section",
+          oldLines: ["old"],
+          newLines: ["new"],
+          contextLineIndices: [],
+          isEndOfFile: false,
+        },
+      ],
+    },
+  ]);
+});
+
+test("accepts Codex heredoc wrappers and a patch without a final newline", () => {
+  const document = parseApplyPatch(
+    `<<'EOF'\n*** Begin Patch\n*** Add File: file.txt\n+content\n*** End Patch\nEOF`,
+  );
+  assert.equal(document.hunks[0]?.kind, "add");
+});
+
+test("updates with exact, whitespace-tolerant, Unicode, and context matching", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "main.ts");
+    await writeFile(path, `function greet() {\n  return "hi";\n}\n\nconst value — 1;\n`, "utf8");
+
+    const result = await applyPatch(
+      patch(`*** Update File: main.ts
+@@ function greet() {
+-return "hi";
++return "hello";
+@@
+-const value - 1;
++const value = 2;`),
+      directory,
+    );
+
+    assert.equal(
+      await readFile(path, "utf8"),
+      `function greet() {\nreturn "hello";\n}\n\nconst value = 2;\n`,
+    );
+    assert.equal(result.details.changes.length, 1);
+    assert.match(result.summary, /M main\.ts/);
+  });
+});
+
+test("preserves existing line endings and adds at end of file", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "crlf.txt");
+    await writeFile(path, "one\r\ntwo", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: crlf.txt
+@@
+-two
++three
+*** End of File`),
+      directory,
+    );
+
+    assert.equal(await readFile(path, "utf8"), "one\r\nthree\r\n");
+  });
+});
+
+test("applies multiple file operations and creates parent directories", async () => {
+  await withTempDirectory(async (directory) => {
+    await writeFile(join(directory, "delete.txt"), "remove me\n", "utf8");
+    await writeFile(join(directory, "move.txt"), "old\n", "utf8");
+
+    const result = await applyPatch(
+      patch(`*** Add File: nested/add.txt
++created
+*** Update File: move.txt
+*** Move to: renamed/move.txt
+@@
+-old
++new
+*** Delete File: delete.txt`),
+      directory,
+    );
+
+    assert.equal(await readFile(join(directory, "nested/add.txt"), "utf8"), "created\n");
+    assert.equal(await readFile(join(directory, "renamed/move.txt"), "utf8"), "new\n");
+    await assert.rejects(() => stat(join(directory, "move.txt")), { code: "ENOENT" });
+    await assert.rejects(() => stat(join(directory, "delete.txt")), { code: "ENOENT" });
+    assert.deepEqual(
+      result.details.changes.map((change) => change.operation),
+      ["add", "move", "delete"],
+    );
+  });
+});
+
+test("validates every hunk before writing any file", async () => {
+  await withTempDirectory(async (directory) => {
+    const first = join(directory, "first.txt");
+    await writeFile(first, "one\n", "utf8");
+
+    await assert.rejects(
+      () =>
+        applyPatch(
+          patch(`*** Update File: first.txt
+@@
+-one
++changed
+*** Update File: missing.txt
+@@
+-old
++new`),
+          directory,
+        ),
+      /cannot update missing\.txt/i,
+    );
+    assert.equal(await readFile(first, "utf8"), "one\n");
+  });
+});
+
+test("preflights parent path conflicts", async () => {
+  await withTempDirectory(async (directory) => {
+    await assert.rejects(
+      () =>
+        applyPatch(
+          patch(`*** Add File: parent
++file
+*** Add File: parent/child.txt
++child`),
+          directory,
+        ),
+      /parent .* is a file/i,
+    );
+    await assert.rejects(() => stat(join(directory, "parent")), { code: "ENOENT" });
+  });
+});
+
+test("rejects malformed patches", () => {
+  assert.throws(() => parseApplyPatch("bad"), /first line/i);
+  assert.throws(
+    () =>
+      parseApplyPatch(
+        patch(`*** Update File: file.txt
+*** End Patch`),
+      ),
+    /Update file hunk/i,
+  );
+});
+
+test("uses the first matching sequence like Codex apply_patch", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "ambiguous.txt");
+    await writeFile(path, "same\nsame\n", "utf8");
+    await applyPatch(
+      patch(`*** Update File: ambiguous.txt
+@@
+-same
++changed`),
+      directory,
+    );
+    assert.equal(await readFile(path, "utf8"), "changed\nsame\n");
+  });
+});
