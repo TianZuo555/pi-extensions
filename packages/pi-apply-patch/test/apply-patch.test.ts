@@ -124,6 +124,22 @@ test("matches later chunks against content introduced by earlier chunks", async 
   });
 });
 
+test("preserves the separator before an insertion after an unterminated final line", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "insert-unterminated.txt");
+    await writeFile(path, "one", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: insert-unterminated.txt
+@@ one
++two`),
+      directory,
+    );
+
+    assert.equal(await readFile(path, "utf8"), "one\ntwo\n");
+  });
+});
+
 test("preserves an unterminated final line when updating an earlier line", async () => {
   await withTempDirectory(async (directory) => {
     const path = join(directory, "unterminated.txt");

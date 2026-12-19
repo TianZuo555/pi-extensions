@@ -548,6 +548,9 @@ function deriveUpdatedContent(
         text,
         ending: source.preferredEnding,
       }));
+      if (newLines.length > 0 && insertionStart > 0) {
+        workingLines[insertionStart - 1].ending ??= source.preferredEnding;
+      }
       workingLines.splice(insertionStart, 0, ...newLines);
       previousChunkStart = insertionStart;
       lineIndex = insertionStart + newLines.length;
