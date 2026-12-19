@@ -520,13 +520,22 @@ function deriveUpdatedContent(
   path: string,
 ): string {
   const source = parseSourceFile(originalContents);
-  const sourceTexts = source.lines.map((line) => line.text);
-  const replacements: Array<{ start: number; oldLength: number; newLines: SourceLine[] }> = [];
+  const workingLines = [...source.lines];
   let lineIndex = 0;
+  let previousChunkStart: number | undefined;
+
+  const findFromCurrentPosition = (pattern: readonly string[], endOfFile: boolean): number => {
+    const sourceTexts = workingLines.map((line) => line.text);
+    let found = findSequence(sourceTexts, pattern, lineIndex, endOfFile);
+    if (found === -1 && previousChunkStart !== undefined && previousChunkStart < lineIndex) {
+      found = findSequence(sourceTexts, pattern, previousChunkStart, endOfFile);
+    }
+    return found;
+  };
 
   for (const chunk of chunks) {
     if (chunk.changeContext !== undefined) {
-      const contextIndex = findSequence(sourceTexts, [chunk.changeContext], lineIndex, false);
+      const contextIndex = findFromCurrentPosition([chunk.changeContext], false);
       if (contextIndex === -1) {
         throw new Error(`Failed to find context '${chunk.changeContext}' in ${path}`);
       }
@@ -534,21 +543,24 @@ function deriveUpdatedContent(
     }
 
     if (chunk.oldLines.length === 0) {
-      replacements.push({
-        start: chunk.changeContext === undefined ? source.lines.length : lineIndex,
-        oldLength: 0,
-        newLines: chunk.newLines.map((text) => ({ text, ending: source.preferredEnding })),
-      });
+      const insertionStart = chunk.changeContext === undefined ? workingLines.length : lineIndex;
+      const newLines = chunk.newLines.map((text) => ({
+        text,
+        ending: source.preferredEnding,
+      }));
+      workingLines.splice(insertionStart, 0, ...newLines);
+      previousChunkStart = insertionStart;
+      lineIndex = insertionStart + newLines.length;
       continue;
     }
 
     let pattern = chunk.oldLines;
     let newSlice = chunk.newLines;
-    let found = findSequence(sourceTexts, pattern, lineIndex, chunk.isEndOfFile);
+    let found = findFromCurrentPosition(pattern, chunk.isEndOfFile);
     if (found === -1 && pattern.at(-1) === "") {
       pattern = pattern.slice(0, -1);
       if (newSlice.at(-1) === "") newSlice = newSlice.slice(0, -1);
-      found = findSequence(sourceTexts, pattern, lineIndex, chunk.isEndOfFile);
+      found = findFromCurrentPosition(pattern, chunk.isEndOfFile);
     }
     if (found === -1) {
       throw new Error(`Failed to find expected lines in ${path}:\n${chunk.oldLines.join("\n")}`);
@@ -562,38 +574,27 @@ function deriveUpdatedContent(
     }
     const newLines = newSlice.map((text, newIndex) => {
       const oldIndex = contextByNewIndex.get(newIndex);
-      if (oldIndex !== undefined) return source.lines[found + oldIndex];
+      if (oldIndex !== undefined) return workingLines[found + oldIndex];
       return { text, ending: source.preferredEnding };
     });
     if (
       !chunk.isEndOfFile &&
       newLines.length > 0 &&
       pattern.length > 0 &&
-      found + pattern.length === source.lines.length
+      found + pattern.length === workingLines.length
     ) {
-      const lastReplacedLine = source.lines[found + pattern.length - 1];
+      const lastReplacedLine = workingLines[found + pattern.length - 1];
       const lastNewLine = newLines.at(-1);
       if (lastReplacedLine !== undefined && lastNewLine !== undefined) {
         lastNewLine.ending = lastReplacedLine.ending;
       }
     }
-    replacements.push({ start: found, oldLength: pattern.length, newLines });
-    lineIndex = found + pattern.length;
+    workingLines.splice(found, pattern.length, ...newLines);
+    previousChunkStart = found;
+    lineIndex = found + newLines.length;
   }
 
-  replacements.sort((left, right) => left.start - right.start);
-  const result: SourceLine[] = [];
-  let sourceIndex = 0;
-  for (const replacement of replacements) {
-    if (replacement.start < sourceIndex) {
-      throw new Error(`overlapping update chunks in ${path}`);
-    }
-    result.push(...source.lines.slice(sourceIndex, replacement.start));
-    result.push(...replacement.newLines);
-    sourceIndex = replacement.start + replacement.oldLength;
-  }
-  result.push(...source.lines.slice(sourceIndex));
-  return renderSourceFile(result, source.preferredEnding);
+  return renderSourceFile(workingLines, source.preferredEnding);
 }
 
 type VirtualState =

@@ -105,6 +105,25 @@ test("inserts context-only additions after the matched context", async () => {
   });
 });
 
+test("matches later chunks against content introduced by earlier chunks", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "sequential.txt");
+    await writeFile(path, "a\n", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: sequential.txt
+@@
+-a
++b
+@@ b
++added after b`),
+      directory,
+    );
+
+    assert.equal(await readFile(path, "utf8"), "b\nadded after b\n");
+  });
+});
+
 test("preserves an unterminated final line when updating an earlier line", async () => {
   await withTempDirectory(async (directory) => {
     const path = join(directory, "unterminated.txt");
