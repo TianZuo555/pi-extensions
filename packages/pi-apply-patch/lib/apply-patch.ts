@@ -3,7 +3,7 @@ import {
   generateUnifiedPatch,
   withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
-import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 const BEGIN_PATCH = "*** Begin Patch";
@@ -672,6 +672,21 @@ function assertSameState(actual: VirtualState, expected: VirtualState, path: str
   }
 }
 
+async function pathsReferToSameFile(left: string, right: string): Promise<boolean> {
+  try {
+    const [leftMetadata, rightMetadata] = await Promise.all([stat(left), stat(right)]);
+    return (
+      leftMetadata.isFile() &&
+      rightMetadata.isFile() &&
+      leftMetadata.dev === rightMetadata.dev &&
+      leftMetadata.ino === rightMetadata.ino
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 async function commitOperation(
   operation: PlannedOperation,
   signal: AbortSignal | undefined,
@@ -682,17 +697,26 @@ async function commitOperation(
   throwIfAborted();
 
   if (operation.operation === "move") {
-    await withMutationQueues([operation.path, operation.destination], async () => {
-      assertSameState(await readState(operation.path), operation.sourceBefore, operation.path);
-      assertSameState(
-        await readState(operation.destination),
-        operation.destinationBefore,
-        operation.destination,
-      );
-      await mkdir(dirname(operation.destination), { recursive: true });
-      await writeFile(operation.destination, operation.after, "utf8");
-      await unlink(operation.path);
-    });
+    const sameFile = await pathsReferToSameFile(operation.path, operation.destination);
+    await withMutationQueues(
+      sameFile ? [operation.path] : [operation.path, operation.destination],
+      async () => {
+        assertSameState(await readState(operation.path), operation.sourceBefore, operation.path);
+        assertSameState(
+          await readState(operation.destination),
+          operation.destinationBefore,
+          operation.destination,
+        );
+        if (sameFile) {
+          await writeFile(operation.path, operation.after, "utf8");
+          await rename(operation.path, operation.destination);
+        } else {
+          await mkdir(dirname(operation.destination), { recursive: true });
+          await writeFile(operation.destination, operation.after, "utf8");
+          await unlink(operation.path);
+        }
+      },
+    );
     throwIfAborted();
     return;
   }

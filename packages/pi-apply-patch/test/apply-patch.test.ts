@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -217,6 +217,24 @@ test("applies multiple file operations and creates parent directories", async ()
       result.details.changes.map((change) => change.operation),
       ["add", "move", "delete"],
     );
+  });
+});
+
+test("moves files safely when only the case changes", async () => {
+  await withTempDirectory(async (directory) => {
+    await writeFile(join(directory, "foo.txt"), "old\n", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: foo.txt
+*** Move to: FOO.txt
+@@
+-old
++new`),
+      directory,
+    );
+
+    assert.equal(await readFile(join(directory, "FOO.txt"), "utf8"), "new\n");
+    assert.deepEqual(await readdir(directory), ["FOO.txt"]);
   });
 });
 
