@@ -18,6 +18,25 @@ async function withTempDirectory(run: (directory: string) => Promise<void>): Pro
   }
 }
 
+async function isCaseInsensitiveDirectory(directory: string): Promise<boolean> {
+  const path = join(directory, "case-sensitivity-probe");
+  await writeFile(path, "probe", "utf8");
+  try {
+    const [originalMetadata, variantMetadata] = await Promise.all([
+      stat(path),
+      stat(join(directory, "CASE-SENSITIVITY-PROBE")),
+    ]);
+    return (
+      originalMetadata.dev === variantMetadata.dev && originalMetadata.ino === variantMetadata.ino
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  } finally {
+    await rm(path, { force: true });
+  }
+}
+
 test("parses Codex add, delete, update, move, and environment headers", () => {
   const document = parseApplyPatch(
     patch(`*** Environment ID: local
@@ -140,6 +159,26 @@ test("preserves the separator before an insertion after an unterminated final li
   });
 });
 
+test("rejects an EOF marker when a context-only insertion is not at EOF", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "insert-eof.txt");
+    await writeFile(path, "needle\nfollowing\n", "utf8");
+
+    await assert.rejects(
+      () =>
+        applyPatch(
+          patch(`*** Update File: insert-eof.txt
+@@ needle
++inserted
+*** End of File`),
+          directory,
+        ),
+      /Failed to find context 'needle'/i,
+    );
+    assert.equal(await readFile(path, "utf8"), "needle\nfollowing\n");
+  });
+});
+
 test("preserves an unterminated final line when updating an earlier line", async () => {
   await withTempDirectory(async (directory) => {
     const path = join(directory, "unterminated.txt");
@@ -235,6 +274,25 @@ test("moves files safely when only the case changes", async () => {
 
     assert.equal(await readFile(join(directory, "FOO.txt"), "utf8"), "new\n");
     assert.deepEqual(await readdir(directory), ["FOO.txt"]);
+  });
+});
+
+test("matches virtual paths with different case on case-insensitive filesystems", async () => {
+  await withTempDirectory(async (directory) => {
+    if (!(await isCaseInsensitiveDirectory(directory))) return;
+
+    await applyPatch(
+      patch(`*** Add File: virtual.txt
++old
+*** Update File: VIRTUAL.TXT
+@@
+-old
++new`),
+      directory,
+    );
+
+    assert.equal(await readFile(join(directory, "VIRTUAL.TXT"), "utf8"), "new\n");
+    assert.deepEqual(await readdir(directory), ["virtual.txt"]);
   });
 });
 

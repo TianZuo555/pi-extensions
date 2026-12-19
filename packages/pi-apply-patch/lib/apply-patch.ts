@@ -3,8 +3,8 @@ import {
   generateUnifiedPatch,
   withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const BEGIN_PATCH = "*** Begin Patch";
 const END_PATCH = "*** End Patch";
@@ -535,7 +535,7 @@ function deriveUpdatedContent(
 
   for (const chunk of chunks) {
     if (chunk.changeContext !== undefined) {
-      const contextIndex = findFromCurrentPosition([chunk.changeContext], false);
+      const contextIndex = findFromCurrentPosition([chunk.changeContext], chunk.isEndOfFile);
       if (contextIndex === -1) {
         throw new Error(`Failed to find context '${chunk.changeContext}' in ${path}`);
       }
@@ -635,6 +635,57 @@ function stateDescription(state: VirtualState): string {
   if (state.kind === "directory") return "a directory";
   if (state.kind === "other") return "a non-regular file";
   return "a file";
+}
+
+function isMissingPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+async function canonicalizePath(path: string): Promise<string> {
+  const absolutePath = resolve(path);
+  try {
+    return await realpath(absolutePath);
+  } catch (error) {
+    if (!isMissingPathError(error)) throw error;
+    const parent = dirname(absolutePath);
+    if (parent === absolutePath) return absolutePath;
+    return join(await canonicalizePath(parent), basename(absolutePath));
+  }
+}
+
+function swapAsciiCase(value: string): string {
+  return value.replace(/[a-zA-Z]/gu, (character) =>
+    character === character.toLowerCase() ? character.toUpperCase() : character.toLowerCase(),
+  );
+}
+
+async function detectCaseInsensitivePath(path: string): Promise<boolean> {
+  let current = resolve(path);
+  while (true) {
+    const parent = dirname(current);
+    if (parent === current) break;
+    const variant = swapAsciiCase(basename(current));
+    if (variant !== basename(current)) {
+      try {
+        const [originalMetadata, variantMetadata] = await Promise.all([
+          stat(current),
+          stat(join(parent, variant)),
+        ]);
+        return (
+          originalMetadata.dev === variantMetadata.dev &&
+          originalMetadata.ino === variantMetadata.ino
+        );
+      } catch (error) {
+        if (!isMissingPathError(error)) throw error;
+      }
+    }
+    current = parent;
+  }
+
+  // Windows paths are case-insensitive by default. A macOS volume is usually
+  // case-insensitive too when no existing path component was available to probe.
+  return process.platform === "win32" || process.platform === "darwin";
 }
 
 async function readState(path: string): Promise<VirtualState> {
@@ -778,15 +829,23 @@ export async function applyPatch(
   const document = parseApplyPatch(input);
   if (document.hunks.length === 0) throw new Error("apply_patch: no files were modified");
 
+  const caseInsensitivePaths = await detectCaseInsensitivePath(cwd);
   const virtualStates = new Map<string, VirtualState>();
+  const getStateKey = async (path: string): Promise<string> => {
+    const canonicalPath = await canonicalizePath(path);
+    return caseInsensitivePaths ? canonicalPath.toLowerCase() : canonicalPath;
+  };
   const getState = async (path: string): Promise<VirtualState> => {
-    const cached = virtualStates.get(path);
+    const key = await getStateKey(path);
+    const cached = virtualStates.get(key);
     if (cached !== undefined) return cached;
     const state = await readState(path);
-    virtualStates.set(path, state);
+    virtualStates.set(key, state);
     return state;
   };
-  const setState = (path: string, state: VirtualState) => virtualStates.set(path, state);
+  const setState = async (path: string, state: VirtualState) => {
+    virtualStates.set(await getStateKey(path), state);
+  };
   const ensureParentAvailable = async (path: string): Promise<void> => {
     let parent = dirname(path);
     const missingParents: string[] = [];
@@ -794,7 +853,7 @@ export async function applyPatch(
       const state = await getState(parent);
       if (state.kind === "directory") {
         for (const missingParent of missingParents) {
-          setState(missingParent, { kind: "directory" });
+          await setState(missingParent, { kind: "directory" });
         }
         return;
       }
@@ -805,7 +864,7 @@ export async function applyPatch(
       const next = dirname(parent);
       if (next === parent) {
         for (const missingParent of missingParents) {
-          setState(missingParent, { kind: "directory" });
+          await setState(missingParent, { kind: "directory" });
         }
         return;
       }
@@ -824,7 +883,7 @@ export async function applyPatch(
       }
       await ensureParentAvailable(sourcePath);
       operations.push({ operation: "add", path: sourcePath, before, after: hunk.contents });
-      setState(sourcePath, { kind: "file", content: hunk.contents });
+      await setState(sourcePath, { kind: "file", content: hunk.contents });
       continue;
     }
 
@@ -834,7 +893,7 @@ export async function applyPatch(
         throw new Error(`cannot delete ${hunk.path}: path is ${stateDescription(before)}`);
       }
       operations.push({ operation: "delete", path: sourcePath, before });
-      setState(sourcePath, { kind: "missing" });
+      await setState(sourcePath, { kind: "missing" });
       continue;
     }
 
@@ -845,7 +904,7 @@ export async function applyPatch(
     const after = deriveUpdatedContent(before.content, hunk.chunks, hunk.path);
     if (hunk.movePath === undefined) {
       operations.push({ operation: "update", path: sourcePath, before, after });
-      setState(sourcePath, { kind: "file", content: after });
+      await setState(sourcePath, { kind: "file", content: after });
       continue;
     }
 
@@ -868,8 +927,8 @@ export async function applyPatch(
       destinationBefore,
       after,
     });
-    setState(sourcePath, { kind: "missing" });
-    setState(destinationPath, { kind: "file", content: after });
+    await setState(sourcePath, { kind: "missing" });
+    await setState(destinationPath, { kind: "file", content: after });
   }
 
   for (const operation of operations) await commitOperation(operation, signal);
