@@ -84,6 +84,44 @@ test("updates with exact, whitespace-tolerant, Unicode, and context matching", a
   });
 });
 
+test("inserts context-only additions after the matched context", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "insert.txt");
+    await writeFile(path, "function foo\nold line\nend\n", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: insert.txt
+@@ function foo
++inserted line
+@@ old line
++inserted after old line`),
+      directory,
+    );
+
+    assert.equal(
+      await readFile(path, "utf8"),
+      "function foo\ninserted line\nold line\ninserted after old line\nend\n",
+    );
+  });
+});
+
+test("preserves an unterminated final line when updating an earlier line", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "unterminated.txt");
+    await writeFile(path, "one\ntwo", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: unterminated.txt
+@@
+-one
++updated`),
+      directory,
+    );
+
+    assert.equal(await readFile(path, "utf8"), "updated\ntwo");
+  });
+});
+
 test("preserves existing line endings and adds at end of file", async () => {
   await withTempDirectory(async (directory) => {
     const path = join(directory, "crlf.txt");

@@ -506,8 +506,12 @@ function parseSourceFile(contents: string): { lines: SourceLine[]; preferredEndi
 }
 
 function renderSourceFile(lines: SourceLine[], preferredEnding: LineEnding): string {
-  for (const line of lines) line.ending ??= preferredEnding;
-  return lines.map((line) => `${line.text}${line.ending ?? preferredEnding}`).join("");
+  return lines
+    .map((line, index) => {
+      const ending = line.ending ?? (index < lines.length - 1 ? preferredEnding : "");
+      return `${line.text}${ending}`;
+    })
+    .join("");
 }
 
 function deriveUpdatedContent(
@@ -531,7 +535,7 @@ function deriveUpdatedContent(
 
     if (chunk.oldLines.length === 0) {
       replacements.push({
-        start: source.lines.length,
+        start: chunk.changeContext === undefined ? source.lines.length : lineIndex,
         oldLength: 0,
         newLines: chunk.newLines.map((text) => ({ text, ending: source.preferredEnding })),
       });
