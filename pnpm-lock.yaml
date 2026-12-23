@@ -109,8 +109,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
       koffi:
         specifier: ^3.3.5
         version: 3.3.5
@@ -155,8 +155,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@effect/language-service':
         specifier: ^0.87.5
@@ -196,8 +196,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
       minimatch:
         specifier: ^11.0.10
         version: 11.0.12
@@ -224,8 +224,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@effect/language-service':
         specifier: ^0.87.5
@@ -246,8 +246,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@effect/language-service':
         specifier: ^0.87.5
@@ -265,8 +265,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@effect/language-service':
         specifier: ^0.87.5
@@ -297,8 +297,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@effect/language-service':
         specifier: ^0.87.5
@@ -316,8 +316,8 @@ importers:
         specifier: ^1.10.0
         version: 1.10.0
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
       playwriter:
         specifier: 0.15.1
         version: 0.15.1(@types/node@26.6.12)
@@ -344,8 +344,8 @@ importers:
         specifier: ^0.19.6
         version: 0.19.6
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.1
+        version: 4.2.1
       linkedom:
         specifier: ^0.18.15
         version: 0.18.15
@@ -1721,8 +1721,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  effect@4.1.7:
-    resolution: {integrity: sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==}
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   encodeurl@2.0.0:
     resolution: {integrity: sha512-Q0n9HRi4m6JuGIV1eFlmvJB7ZEVxu93IrMyiMsGC0lrMJMWzRgx6WGquyfQgZVb31vhGgXnfmPNNXmxnOkRBrg==}
@@ -3910,7 +3910,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  effect@4.1.7: {}
+  effect@4.2.1: {}
 
   encodeurl@2.0.0: {}
 

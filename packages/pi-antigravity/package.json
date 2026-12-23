@@ -38,7 +38,7 @@
     "check": "tsc --noEmit -p ."
   },
   "dependencies": {
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "proper-lockfile": "4.1.2",
     "semver": "^7.8.6",
     "which": "^7.0.0"
