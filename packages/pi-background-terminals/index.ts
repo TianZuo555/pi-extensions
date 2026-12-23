@@ -157,19 +157,19 @@ export function createBackgroundTerminalsExtension(
       };
     };
 
-    const deliverResults = (snaps: readonly TerminalSnapshot[]) => {
+    const deliverResults = (snaps: readonly TerminalSnapshot[], mode: "steer" | "nextTurn") => {
       if (snaps.length === 0) return true;
       try {
         pi.sendMessage(
           resultMessage(snaps),
-          // steer: delivered at the next turn boundary — after the current tool
-          // batch, never mid-stream — so a model that keeps working sees the
-          // result as soon as it lands instead of only after it writes a final
-          // answer (followUp). triggerTurn wakes an idle model. Each terminal is
-          // still delivered exactly once, nearby settlements sharing a message.
-          // An all-killed batch is a /ps stop the user already saw; delivering
-          // it with the next user turn reports it without waking an idle model.
-          snaps.every((snap) => snap.status === "killed")
+          // During an active run (turn_end / agent_before_settle), steer delivers
+          // at the next turn boundary — after the current tool batch, never
+          // mid-stream — so a working model sees the result right away.
+          // While idle, or for an all-killed /ps batch, queue for nextTurn so a
+          // background exit (e.g. closing a dev server externally) never wakes an
+          // idle model. Each terminal is still delivered exactly once, nearby
+          // settlements sharing a message.
+          mode === "nextTurn" || snaps.every((snap) => snap.status === "killed")
             ? { deliverAs: "nextTurn" }
             : { deliverAs: "steer", triggerTurn: true },
         );
@@ -185,10 +185,10 @@ export function createBackgroundTerminalsExtension(
     };
 
     let interrupted = false;
-    const deliverPending = () => {
+    const deliverPending = (mode: "steer" | "nextTurn") => {
       if (interrupted) return;
       const snaps = resultDelivery.drain();
-      if (!deliverResults(snaps)) {
+      if (!deliverResults(snaps, mode)) {
         for (const snap of snaps) resultDelivery.defer(snap);
       }
     };
@@ -198,7 +198,7 @@ export function createBackgroundTerminalsExtension(
     // So while a run is active, results stay queued until turn_end.
     let agentRunning = false;
     const flushResults = () => {
-      if (!agentRunning) deliverPending();
+      if (!agentRunning) deliverPending("nextTurn");
     };
     const resultBatchScheduler = createCompletionBatchScheduler(flushResults);
     const scheduleResultFlush = () => {
@@ -242,11 +242,17 @@ export function createBackgroundTerminalsExtension(
     });
 
     // A custom wake from another extension must not undo the user's interrupt.
-    // Include unread results in the first request of the next user run.
+    // Include unread results (including any still inside the idle quiet window)
+    // in the first request of the next run.
     pi.on("before_agent_start", (event) => {
-      if (!interrupted || event.messageType !== "user") return;
-      interrupted = false;
-      if (resultDelivery.size() > 0) return { message: resultMessage(resultDelivery.drain()) };
+      if (interrupted) {
+        if (event.messageType !== "user") return;
+        interrupted = false;
+      }
+      if (resultDelivery.size() > 0) {
+        resultBatchScheduler.clear();
+        return { message: resultMessage(resultDelivery.drain()) };
+      }
     });
 
     pi.on("agent_start", () => {
@@ -255,13 +261,13 @@ export function createBackgroundTerminalsExtension(
     });
 
     // A result still inside its quiet window when the model ends its turn
-    // would otherwise settle the run and wake a new one moments later — or be
-    // lost when print/json mode exits on settlement. Deliver it now: the steer
-    // is queued before settlement, so pi continues this same run with it.
+    // would otherwise miss the current run — or be lost when print/json mode
+    // exits on settlement. Deliver it now: the steer is queued before
+    // settlement, so pi continues this same run with it.
     pi.on("agent_before_settle", (event) => {
       if (event.outcome !== "completed" || resultDelivery.size() === 0) return;
       resultBatchScheduler.clear();
-      deliverPending();
+      deliverPending("steer");
     });
 
     // Pi drains steers right after turn_end handlers, before the next model
@@ -271,7 +277,7 @@ export function createBackgroundTerminalsExtension(
       const stop = event.message.role === "assistant" ? event.message.stopReason : undefined;
       if (stop === "aborted" || stop === "error" || resultDelivery.size() === 0) return;
       resultBatchScheduler.clear();
-      deliverPending();
+      deliverPending("steer");
     });
 
     // Deliver results held during the run, and retry a failed batch.
