@@ -842,8 +842,7 @@ test("yielded command returns an id then sends exactly one completion", async ()
     assert.equal(app.messages[0].message.customType, "background-terminal-result");
     assert.match(app.messages[0].message.content, /exited \(exit 0\)/);
     assert.deepEqual(app.messages[0].options, {
-      deliverAs: "steer",
-      triggerTurn: true,
+      deliverAs: "nextTurn",
     });
   } finally {
     await app.shutdown();
@@ -891,8 +890,7 @@ test("near-simultaneous yielded completions share one follow-up", async () => {
     assert.equal(app.messages[0].message.details.count, 3);
     assert.deepEqual([...app.messages[0].message.details.ids].sort(), [...ids].sort());
     assert.deepEqual(app.messages[0].options, {
-      deliverAs: "steer",
-      triggerTurn: true,
+      deliverAs: "nextTurn",
     });
   } finally {
     await app.shutdown();
@@ -1172,6 +1170,76 @@ test("a result held during a run is delivered when the run settles without a tur
     await emit("agent_settled", { type: "agent_settled", aborted: false });
     assert.equal(await pollUntil(() => app.messages.length === 1), true);
     assert.match(app.messages[0].message.content, /settle-out/);
+    assert.deepEqual(app.messages[0].options, { deliverAs: "nextTurn" });
+  } finally {
+    await app.shutdown();
+  }
+});
+
+test("an idle exit never wakes the model and an in-window exit joins before_agent_start once", async () => {
+  const { createTerminalRuntime } = await import("../src/runtime.ts");
+  const { TerminalManager } = await import("../src/manager.ts");
+  const runtime = createTerminalRuntime();
+  const app = harness(
+    createBackgroundTerminalsExtension({
+      resolveShellSettings: () => ({}),
+      createRuntime: () => runtime,
+    }),
+  );
+  const emit = async (type: string, fields = {}) => {
+    const replies = [];
+    for (const handler of app.handlers.get(type) ?? []) {
+      const reply = await handler({ type, ...fields }, app.ctx);
+      if (reply?.message) replies.push(reply.message);
+    }
+    return replies;
+  };
+  try {
+    const manager = await runtime.runPromise(TerminalManager);
+    // Start a server-like command during a run, then let the run finish cleanly.
+    await emit("agent_start");
+    const idleExit = await app.tools.get("bash").execute(
+      "call-idle-server",
+      {
+        command: command("setTimeout(() => process.exit(1), 500)"),
+        yield_time_ms: 250,
+      },
+      undefined,
+      undefined,
+      app.ctx,
+    );
+    assert.equal(idleExit.details?.yielded, true);
+    await emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
+    await emit("agent_before_settle", { outcome: "completed" });
+    await emit("agent_settled", { aborted: false });
+
+    // Exiting after settlement queues for nextTurn instead of triggering a new turn.
+    assert.equal(await pollUntil(() => app.messages.length === 1), true);
+    assert.match(app.messages[0].message.content, /exited \(exit 1\)/);
+    assert.deepEqual(app.messages[0].options, { deliverAs: "nextTurn" });
+
+    // If a user prompt starts while a new idle exit is still in its 1s quiet
+    // window, before_agent_start includes it once and cancels the timer.
+    const quickPrompt = await app.tools.get("bash").execute(
+      "call-idle-in-window",
+      {
+        command: command('setTimeout(() => console.log("in-window"), 400)'),
+        yield_time_ms: 250,
+      },
+      undefined,
+      undefined,
+      app.ctx,
+    );
+    const id = quickPrompt.details?.id as string;
+    assert.ok(await pollUntil(() => manager.view.get(id)?.status === "done"));
+    assert.equal(app.messages.length, 1, "still inside quiet window");
+
+    const injected = await emit("before_agent_start", { messageType: "user" });
+    assert.equal(injected.length, 1);
+    assert.match(injected[0].content, /in-window/);
+
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    assert.equal(app.messages.length, 1, "quiet-window timer was cancelled with no duplicate");
   } finally {
     await app.shutdown();
   }
@@ -1236,7 +1304,7 @@ test("interrupt holds pending and late results until the next user prompt, even 
     await start("resumed");
     assert.ok(await pollUntil(() => app.messages.length === 1));
     assert.match(app.messages[0].message.content, /resumed/);
-    assert.deepEqual(app.messages[0].options, { deliverAs: "steer", triggerTurn: true });
+    assert.deepEqual(app.messages[0].options, { deliverAs: "nextTurn" });
   } finally {
     await app.shutdown();
   }
@@ -1300,7 +1368,7 @@ test("terminal_wait times out with still-running lines; the exit is delivered la
       "unsettled terminal reported on exit",
     );
     assert.match(app.messages[0].message.content, /exited \(exit 0\)/);
-    assert.deepEqual(app.messages[0].options, { deliverAs: "steer", triggerTurn: true });
+    assert.deepEqual(app.messages[0].options, { deliverAs: "nextTurn" });
   } finally {
     await app.shutdown();
   }

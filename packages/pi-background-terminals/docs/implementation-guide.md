@@ -19,8 +19,9 @@ Every model shell command goes through `bash`:
 6. Otherwise return a terminal id and leave the process running.
 7. When a yielded process settles, admit its final result exactly once. Results
    that settle close together share one bounded message, steered into the
-   running agent at its next tool boundary or waking an idle one. After an
-   interrupt, automatic delivery waits for the next user prompt.
+   running agent at its next tool boundary or queued for the next turn while
+   idle (never waking an idle agent). After an interrupt, unread results wait
+   for the next user prompt.
 
 The model-facing tool result and completion message retain bounded stdout/stderr.
 Quick and initial-wait TUI rows show a sanitized bounded output preview plus a
@@ -420,8 +421,10 @@ When `agent_settled` reports `aborted`, the extension cancels both deadlines
 and pauses automatic delivery. The map keeps unread results, including later
 completions. Custom runs leave the pause in place. The next `before_agent_start`
 with `messageType` set to `user` resumes delivery and returns the pending batch
-as a message for that first model request. Session shutdown clears the pause,
-both deadlines and the map.
+as a message for that first model request. When not interrupted,
+`before_agent_start` also drains any unread result still inside its idle quiet
+window and cancels the pending timer. Session shutdown clears the pause, both
+deadlines and the map.
 
 The timer group detaches before delivery, so a settlement triggered during a
 synchronous delivery callback starts a new group. Generation tokens make stale
@@ -429,7 +432,7 @@ callbacks harmless even if timer cancellation races. If the initial Bash wait
 consumes the only deferred result during the start-to-wait race, the now-empty
 group is cancelled.
 
-Delivery uses:
+Delivery during an active run (`turn_end` and `agent_before_settle`) uses:
 
 ```ts
 pi.sendMessage(message, {
@@ -438,9 +441,10 @@ pi.sendMessage(message, {
 });
 ```
 
-A batch whose terminals were all `killed` is a `/ps` stop the user already
-watched happen; it is delivered as `{ deliverAs: "nextTurn" }` instead, so it
-reaches the model with the next user turn without waking an idle agent.
+An idle flush (`!agentRunning`) or a batch whose terminals were all `killed` (a
+`/ps` stop the user already watched happen) uses `{ deliverAs: "nextTurn" }`
+instead, so it reaches the model with the next turn without waking an idle
+agent.
 The wait and stop tools use `take()` on this same map. The first caller to
 take an entry owns its final output.
 
@@ -454,8 +458,8 @@ all compact terminal details in settlement order and allocates its 32 KiB
 content budget across results so every terminal summary survives truncation. Its
 message renderer shows one status line with the terminal count, aggregate
 outcomes, and a `/ps` hint. A busy agent receives the message at the end of its
-current turn. An idle agent is woken when the quiet window closes. No model-driven
-polling is required.
+current turn. An idle agent receives the message on its next turn without
+starting a new run automatically. No model-driven polling is required.
 
 ## 11. Head+tail output retention
 

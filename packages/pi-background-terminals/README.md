@@ -63,14 +63,15 @@ warning is expected.
 ### Results of background commands
 
 When a background command stops, the extension sends the result to the model.
-The model receives the result after its next tool call. This lets the model
-continue its work. If the agent finished normally, a later result starts a new run.
+During an agent run, the model receives the result after its current tool batch.
+This lets the model continue its work. When the agent is idle, the result waits
+for the next turn instead of starting a new run.
 
 If you interrupt the agent with Esc, background commands keep running. Their
-results cannot restart the agent. The next user prompt includes all unread
-results in the first model request and restores automatic notifications. A
-custom message from another extension does not end this pause. This also
-applies when `/compact` interrupts an active run.
+results wait for your next user prompt, which includes all unread results in the
+first model request and restores normal delivery. A custom message from another
+extension does not end this pause. This also applies when `/compact` interrupts
+an active run.
 
 During an agent run, the extension keeps each result until the current turn
 ends. Thus a `terminal_wait` call in that turn returns the result itself.
