@@ -72,16 +72,16 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "@changesets/changelog-github": "^2.0.1",
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "^3.2.0",
     "@earendil-works/pi-ai": "^1.10.0",
     "@earendil-works/pi-coding-agent": "^1.10.0",
     "@earendil-works/pi-tui": "^1.10.0",
     "@types/node": "^26.6.12",
-    "lefthook": "^2.3.2",
+    "lefthook": "^2.3.3",
     "tsrs": "0.18.0-ts7.1.0-dev.20260929",
     "typebox": "^1.4.10",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
