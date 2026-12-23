@@ -54,7 +54,7 @@
     "defuddle": "^0.19.6",
     "effect": "4.2.1",
     "linkedom": "^0.18.15",
-    "unpdf": "^2.1.0"
+    "unpdf": "^3.1.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
