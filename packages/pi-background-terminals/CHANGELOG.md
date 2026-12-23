@@ -1,5 +1,11 @@
 # @tian.zuo/pi-background-terminals
 
+## 0.8.1
+
+### Patch Changes
+
+- [#260](https://github.com/TianZuo555/pi-extensions/pull/260) [`ad430a0`](https://github.com/TianZuo555/pi-extensions/commit/ad430a0da401d578a4bbb7cc728de861ad4385dd) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Queue background terminal completions for the next turn when the agent is idle instead of starting a new run. Active runs still receive completions as steers at turn boundaries and before settlement.
+
 ## 0.8.0
 
 ### Minor Changes

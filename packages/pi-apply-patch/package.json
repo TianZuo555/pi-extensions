@@ -1,6 +1,6 @@
 {
   "name": "@tian.zuo/pi-apply-patch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Codex-style apply_patch editor for the pi coding agent.",
   "type": "module",
   "keywords": [
