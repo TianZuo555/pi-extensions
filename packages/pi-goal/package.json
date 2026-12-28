@@ -48,7 +48,7 @@
   "devDependencies": {
     "@effect/language-service": "^0.87.5",
     "@effect/tsgo": "^0.76.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "publishConfig": {
     "access": "public"
