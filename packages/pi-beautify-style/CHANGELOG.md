@@ -1,5 +1,11 @@
 # @tian.zuo/pi-beautify-style
 
+## 0.3.3
+
+### Patch Changes
+
+- [#270](https://github.com/TianZuo555/pi-extensions/pull/270) [`af270e7`](https://github.com/TianZuo555/pi-extensions/commit/af270e74c85a19a7cc3704165162d263b3ba9134) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Keep rich write diffs when Oppi or another extension handles standard local writes, without replacing its tool or showing a startup warning.
+
 ## 0.3.2
 
 ### Patch Changes
