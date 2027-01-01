@@ -3,7 +3,16 @@ import {
   generateUnifiedPatch,
   withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
-import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const BEGIN_PATCH = "*** Begin Patch";
@@ -83,7 +92,7 @@ function parseError(message: string, lineNumber?: number): ApplyPatchError {
 
 function normalizePatchText(input: string): string {
   const lines = input.trim().split(/\r?\n/u);
-  const first = lines[0]?.trim();
+  const first = lines[0]?.trim() ?? "";
   const last = lines.at(-1)?.trimEnd() ?? "";
   if (
     (first === "<<EOF" || first === "<<'EOF'" || first === '<<"EOF"') &&
@@ -92,11 +101,14 @@ function normalizePatchText(input: string): string {
   ) {
     return lines.slice(1, -1).join("\n").trim();
   }
+  if (/^```[a-zA-Z0-9_-]*$/u.test(first) && last.trim() === "```" && lines.length >= 4) {
+    return lines.slice(1, -1).join("\n").trim();
+  }
   return input.trim();
 }
 
 function lineHeaderPath(line: string, marker: string, lineNumber: number): string {
-  const path = line.slice(marker.length);
+  const path = line.slice(marker.length).trim();
   if (path.length === 0) throw parseError(`${marker.trim()} needs a path`, lineNumber);
   if (path.includes("\0")) throw parseError("paths cannot contain NUL bytes", lineNumber);
   return path;
@@ -318,9 +330,7 @@ export function parseApplyPatch(input: string): PatchDocument {
     const previous = lastChunk(current);
     if (previous?.isEndOfFile) {
       if (updateLine.length === 0) continue;
-      if (updateLine !== EMPTY_CONTEXT && !updateLine.startsWith(CONTEXT_PREFIX)) {
-        throw parseError(`expected a @@ context marker, got '${line}'`, lineNumber);
-      }
+      throw parseError(`unexpected line '${line}' after '${END_OF_FILE}'`, lineNumber);
     }
 
     if (
@@ -535,7 +545,10 @@ function deriveUpdatedContent(
 
   for (const chunk of chunks) {
     if (chunk.changeContext !== undefined) {
-      const contextIndex = findFromCurrentPosition([chunk.changeContext], chunk.isEndOfFile);
+      const contextIndex = findFromCurrentPosition(
+        [chunk.changeContext],
+        chunk.oldLines.length === 0 && chunk.isEndOfFile,
+      );
       if (contextIndex === -1) {
         throw new Error(`Failed to find context '${chunk.changeContext}' in ${path}`);
       }
@@ -577,7 +590,7 @@ function deriveUpdatedContent(
     }
     const newLines = newSlice.map((text, newIndex) => {
       const oldIndex = contextByNewIndex.get(newIndex);
-      if (oldIndex !== undefined) return workingLines[found + oldIndex];
+      if (oldIndex !== undefined) return { ...workingLines[found + oldIndex] };
       return { text, ending: source.preferredEnding };
     });
     if (
@@ -667,17 +680,23 @@ async function detectCaseInsensitivePath(path: string): Promise<boolean> {
     if (parent === current) break;
     const variant = swapAsciiCase(basename(current));
     if (variant !== basename(current)) {
+      let originalMetadata: Awaited<ReturnType<typeof stat>>;
       try {
-        const [originalMetadata, variantMetadata] = await Promise.all([
-          stat(current),
-          stat(join(parent, variant)),
-        ]);
+        originalMetadata = await stat(current);
+      } catch (error) {
+        if (!isMissingPathError(error)) throw error;
+        current = parent;
+        continue;
+      }
+      try {
+        const variantMetadata = await stat(join(parent, variant));
         return (
           originalMetadata.dev === variantMetadata.dev &&
           originalMetadata.ino === variantMetadata.ino
         );
       } catch (error) {
-        if (!isMissingPathError(error)) throw error;
+        if (isMissingPathError(error)) return false;
+        throw error;
       }
     }
     current = parent;
@@ -723,23 +742,25 @@ function assertSameState(actual: VirtualState, expected: VirtualState, path: str
   }
 }
 
-async function pathsReferToSameFile(left: string, right: string): Promise<boolean> {
-  try {
-    const [leftMetadata, rightMetadata] = await Promise.all([stat(left), stat(right)]);
-    return (
-      leftMetadata.isFile() &&
-      rightMetadata.isFile() &&
-      leftMetadata.dev === rightMetadata.dev &&
-      leftMetadata.ino === rightMetadata.ino
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
+async function shouldRenameMove(
+  { path, destination, destinationBefore }: PlannedMove,
+  getStateKey: (path: string) => Promise<string>,
+): Promise<boolean> {
+  if (destinationBefore.kind !== "file") return false;
+  const [source, target] = await Promise.all([stat(path), stat(destination)]);
+  if (source.dev !== target.dev || source.ino !== target.ino) return false;
+
+  // Replace a destination symlink, but never rename a source symlink over its own target.
+  if ((await lstat(destination)).isSymbolicLink()) return true;
+  if ((await lstat(path)).isSymbolicLink()) return false;
+
+  // Directory aliases share a canonical entry; distinct hard links only share an inode.
+  return (await getStateKey(path)) === (await getStateKey(destination));
 }
 
 async function commitOperation(
   operation: PlannedOperation,
+  getStateKey: (path: string) => Promise<string>,
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const throwIfAborted = () => {
@@ -748,39 +769,31 @@ async function commitOperation(
   throwIfAborted();
 
   if (operation.operation === "move") {
-    const sameFile = await pathsReferToSameFile(operation.path, operation.destination);
-    await withMutationQueues(
-      sameFile ? [operation.path] : [operation.path, operation.destination],
-      async () => {
-        assertSameState(await readState(operation.path), operation.sourceBefore, operation.path);
-        assertSameState(
-          await readState(operation.destination),
-          operation.destinationBefore,
-          operation.destination,
-        );
-        if (sameFile) {
-          await writeFile(operation.path, operation.after, "utf8");
-          await rename(operation.path, operation.destination);
-        } else {
-          await mkdir(dirname(operation.destination), { recursive: true });
-          await writeFile(operation.destination, operation.after, "utf8");
-          await unlink(operation.path);
-        }
-      },
+    assertSameState(await readState(operation.path), operation.sourceBefore, operation.path);
+    assertSameState(
+      await readState(operation.destination),
+      operation.destinationBefore,
+      operation.destination,
     );
+    if (await shouldRenameMove(operation, getStateKey)) {
+      await writeFile(operation.path, operation.after, "utf8");
+      await rename(operation.path, operation.destination);
+    } else {
+      await mkdir(dirname(operation.destination), { recursive: true });
+      await writeFile(operation.destination, operation.after, "utf8");
+      await unlink(operation.path);
+    }
     throwIfAborted();
     return;
   }
 
-  await withFileMutationQueue(operation.path, async () => {
-    assertSameState(await readState(operation.path), operation.before, operation.path);
-    if (operation.operation === "add" || operation.operation === "update") {
-      await mkdir(dirname(operation.path), { recursive: true });
-      await writeFile(operation.path, operation.after, "utf8");
-    } else {
-      await unlink(operation.path);
-    }
-  });
+  assertSameState(await readState(operation.path), operation.before, operation.path);
+  if (operation.operation === "add" || operation.operation === "update") {
+    await mkdir(dirname(operation.path), { recursive: true });
+    await writeFile(operation.path, operation.after, "utf8");
+  } else {
+    await unlink(operation.path);
+  }
   throwIfAborted();
 }
 
@@ -931,7 +944,22 @@ export async function applyPatch(
     await setState(destinationPath, { kind: "file", content: after });
   }
 
-  for (const operation of operations) await commitOperation(operation, signal);
+  const lockedPathsByKey = new Map<string, string>();
+  for (const operation of operations) {
+    const sourceKey = await getStateKey(operation.path);
+    if (!lockedPathsByKey.has(sourceKey)) lockedPathsByKey.set(sourceKey, operation.path);
+    if (operation.operation === "move") {
+      const destinationKey = await getStateKey(operation.destination);
+      if (!lockedPathsByKey.has(destinationKey)) {
+        lockedPathsByKey.set(destinationKey, operation.destination);
+      }
+    }
+  }
+  await withMutationQueues([...lockedPathsByKey.values()], async () => {
+    for (const operation of operations) {
+      await commitOperation(operation, getStateKey, signal);
+    }
+  });
 
   const changes = operations.map(operationDiff);
   const diffParts: string[] = [];
