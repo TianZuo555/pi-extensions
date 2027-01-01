@@ -33,7 +33,7 @@ import {
 	noteStreamingToolCalls,
 	retireLiveToolCall,
 } from "./tool/tool-state.ts";
-import { installWriteOverride, WriteExecutionMetadataStore } from "./tool/diff/index.ts";
+import { installWriteOverride, observeExternalWrites, WriteExecutionMetadataStore } from "./tool/diff/index.ts";
 import {
 	installMessageDisplayRendering,
 	refreshMessageDisplays,
@@ -132,6 +132,8 @@ export default function (
 		if (role === "user" || role === "assistant" || role === "custom") noteNewTranscriptItem();
 	});
 
+	observeExternalWrites(pi, writeExecutionMetadata);
+
 	pi.on("tool_execution_end", async (event) => {
 		retireLiveToolCall(event?.toolCallId);
 		if (config.mode !== "compact") return;
@@ -149,15 +151,7 @@ export default function (
 		// write override 只在 TUI 会话安装：print/headless 没有工具卡可渲染，
 		// 注册只会抢占共享工具表里的 write。
 		if (ctx?.mode === "tui" && ctx?.hasUI) {
-			setTimeout(() => {
-				installWriteOverride(pi, writeExecutionMetadata, (owner) => {
-					// 冲突可见：对方接管 write 后本插件不再提供富 diff。
-					ctx.ui?.notify?.(
-						`beautify-style: another extension owns the write tool (${owner.path || owner.source}); rich write diffs are off.`,
-						"warning",
-					);
-				});
-			}, 0);
+			setTimeout(() => installWriteOverride(pi, writeExecutionMetadata), 0);
 		}
 		const hooks = ensureTuiInstallation(ctx);
 		// 鼠标交互独立于渲染层：fullscreen 渲染层让位（hooks undefined）但
