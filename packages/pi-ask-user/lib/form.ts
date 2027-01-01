@@ -23,8 +23,7 @@ export interface AskUserQuestion {
 }
 
 export type AskUserChoice =
-  | { label: string; optionIndex: number; wasCustom: false }
-  | { label: string; wasCustom: true };
+  { label: string; optionIndex: number; wasCustom: false } | { label: string; wasCustom: true };
 
 export interface AskUserAnswer {
   questionIndex: number;

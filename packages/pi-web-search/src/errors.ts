@@ -21,7 +21,4 @@ export class WebSearchClosedError extends Data.TaggedError("WebSearchClosedError
 }> {}
 
 export type WebSearchError =
-  | WebSearchConfigError
-  | WebSearchApiError
-  | WebSearchTimeoutError
-  | WebSearchClosedError;
+  WebSearchConfigError | WebSearchApiError | WebSearchTimeoutError | WebSearchClosedError;

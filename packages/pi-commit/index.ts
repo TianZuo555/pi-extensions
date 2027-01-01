@@ -52,18 +52,14 @@ import {
 } from "./src/runtime.ts";
 
 type GenerationOutcome<T> =
-  | { status: "success"; value: T }
-  | { status: "cancelled" }
-  | { status: "error"; error: Error };
+  { status: "success"; value: T } | { status: "cancelled" } | { status: "error"; error: Error };
 
 type PlannedCommitRun =
   | { status: "success"; summaries: string[] }
   | { status: "error"; error: Error; summaries: string[] };
 
 type OperationOutcome<T> =
-  | { status: "success"; value: T }
-  | { status: "cancelled" }
-  | { status: "error"; error: Error };
+  { status: "success"; value: T } | { status: "cancelled" } | { status: "error"; error: Error };
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));

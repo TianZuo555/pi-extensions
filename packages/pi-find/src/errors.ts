@@ -24,10 +24,7 @@ export class SearchAbortedError extends Data.TaggedError("SearchAbortedError")<{
 }> {}
 
 export type SearchError =
-  | SearchToolMissingError
-  | SearchProcessError
-  | SearchInputError
-  | SearchAbortedError;
+  SearchToolMissingError | SearchProcessError | SearchInputError | SearchAbortedError;
 
 /** Convert a typed failure into the Error the pi tool contract expects; the typed failure stays on `cause`. */
 export function toThrowable(error: SearchError): Error {

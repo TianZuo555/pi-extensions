@@ -21,9 +21,7 @@ export type PreviewEntryData = {
 };
 
 export type ClipboardScriptResult =
-  | { kind: "data" }
-  | { kind: "files"; paths: string[] }
-  | { kind: "none" };
+  { kind: "data" } | { kind: "files"; paths: string[] } | { kind: "none" };
 
 export type ClipboardImages = {
   images: CachedImage[];
