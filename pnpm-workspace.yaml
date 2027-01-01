@@ -3,6 +3,8 @@ packages:
   # Keep deprecated source for reference, but do not install, audit, test,
   # check, pack, or release it as a workspace package.
   - "!packages/pi-antigravity"
+  - "!packages/pi-apply-patch"
+  - "!packages/pi-compact"
   - "!packages/pi-devin-acp"
   - "!packages/pi-edit-safe"
   - "!packages/pi-goal"

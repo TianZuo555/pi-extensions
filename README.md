@@ -18,7 +18,8 @@ Each extension has its own package and its own README under
 | [pi-ask-user](packages/pi-ask-user/README.md) | tool `ask_user` | Lets the model ask 1–5 single-choice questions in one form. |
 | [pi-usage](packages/pi-usage/README.md) | `/usage`, `/tokens` | Provider account usage (OpenAI via legacy Codex login, Copilot, Z.ai, DeepSeek, Xiaomi MiMo) plus a token/cost dashboard. |
 | [pi-background-terminals](packages/pi-background-terminals/README.md) | `/ps`, overrides tool `bash` | One no-stdin bash path: long commands yield to background and notify once. |
-| [pi-apply-patch](packages/pi-apply-patch/README.md) | overrides tool `edit` | Codex-style `apply_patch` patches for multi-file edits. |
+| [pi-codex-kit](packages/pi-codex-kit/README.md) | overrides tool `edit`, intercepts `/compact` | Unified Codex toolkit: `apply_patch` editor and GPT-6 Luna compaction. |
+| [pi-apply-patch (deprecated)](packages/pi-apply-patch/README.md) | overrides tool `edit` | Merged into `pi-codex-kit`. |
 | [pi-edit-safe (deprecated)](packages/pi-edit-safe/README.md) | overrides tool `edit` | Historical stricter edit override; use Pi’s built-in `edit` tool. |
 | [pi-find](packages/pi-find/README.md) | overrides tools `grep`/`find` | Simple, bounded regex and file-glob search. |
 | [pi-subagents (deprecated)](packages/pi-subagents/README.md) | tool `subagent`, `/agents` | Historical isolated subagent runs; no longer recommended or actively developed. |
@@ -28,7 +29,7 @@ Each extension has its own package and its own README under
 | [pi-web-search](packages/pi-web-search/README.md) | tools `web_search`/`web_fetch`, `/websearch-order` | Web search and fetch with tabbed fallback-order configuration across ten providers plus direct fetch. |
 | [pi-antigravity (deprecated)](packages/pi-antigravity/README.md) | `/agy`, `/agy-tasks`, `/agy-artifacts`, `/agy-usage` | Historical Google Antigravity (`agy`) model bridge; no longer recommended or actively developed. |
 | [pi-vscode-bridge (deprecated)](packages/pi-vscode-bridge/README.md) | `/vscode-connect` | Historical VS Code ref bridge; no longer recommended or actively developed. |
-| [pi-compact](packages/pi-compact/README.md) | intercepts `/compact` | GPT-6 Luna compaction: opaque Codex checkpoints or text summaries for new OpenAI OAuth. |
+| [pi-compact (deprecated)](packages/pi-compact/README.md) | intercepts `/compact` | Merged into `pi-codex-kit`. |
 | [pi-rex](packages/pi-rex/README.md) | system prompt section `<rex>`, codemode tool `rex_worktree_move` | Tells pi its Rex session and pane at session start, like the Rex hook for Claude Code and Codex. Names the Rex session and tab from the first prompt. Moves the agent pane into a git worktree with one tool call. |
 | [pi-devin-acp (deprecated)](packages/pi-devin-acp/README.md) | models `devin/*`, `/devin`, `/devin-<sub>` | Historical Devin CLI ACP bridge; no longer recommended or actively developed. |
 

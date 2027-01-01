@@ -23,14 +23,15 @@
       "!packages/pi-background-terminals/docs/implementation-guide.md",
       "!packages/pi-background-terminals/README.md",
       "!packages/pi-commit/README.md",
-      "!packages/pi-compact/CHANGELOG.md",
-      "!packages/pi-compact/docs/auth-and-cache.md",
-      "!packages/pi-compact/README.md",
       "!packages/pi-find/CHANGELOG.md",
       "!packages/pi-find/README.md",
       "!packages/pi-usage/README.md",
       "!packages/pi-web-search/CHANGELOG.md",
-      "!packages/pi-web-search/README.md"
+      "!packages/pi-web-search/README.md",
+      "!packages/pi-apply-patch",
+      "!packages/pi-compact",
+      "!packages/pi-codex-kit/docs/auth-and-cache.md",
+      "!packages/pi-codex-kit/README.md"
     ],
     "ignoreUnknown": false
   },

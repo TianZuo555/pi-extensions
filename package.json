@@ -35,8 +35,7 @@
       "extensions/beautify-style.ts",
       "extensions/web-search.ts",
       "extensions/find.ts",
-      "extensions/compact.ts",
-      "extensions/apply-patch.ts"
+      "extensions/codex-kit.ts"
     ]
   },
   "scripts": {
@@ -63,7 +62,8 @@
     "changeset:status": "changeset status",
     "version-packages": "changeset version && biome format --write packages/*/CHANGELOG.md",
     "release": "changeset publish",
-    "pack:check": "pnpm -r pack --dry-run"
+    "pack:check": "pnpm -r pack --dry-run",
+    "test:codex-kit": "pnpm --filter @tian.zuo/pi-codex-kit test"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
