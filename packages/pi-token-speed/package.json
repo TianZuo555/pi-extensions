@@ -1,6 +1,6 @@
 {
   "name": "@tian.zuo/pi-token-speed",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Live and final tokens-per-second meter for the pi coding agent.",
   "type": "module",
   "keywords": [

@@ -1,5 +1,11 @@
 # @tian.zuo/pi-commit
 
+## 0.1.4
+
+### Patch Changes
+
+- [#271](https://github.com/TianZuo555/pi-extensions/pull/271) [`d35b10b`](https://github.com/TianZuo555/pi-extensions/commit/d35b10b4b56e72079dca57e0257b24be53bd8447) Thanks [@TianZuo555](https://github.com/TianZuo555)! - Update Effect to 4.2.2 and raise the minimum minimatch version in pi-find to 11.0.25.
+
 ## 0.1.3
 
 ### Patch Changes
