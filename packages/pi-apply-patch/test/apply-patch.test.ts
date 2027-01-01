@@ -445,6 +445,48 @@ test("rejects additional chunks after *** End of File", () => {
   );
 });
 
+test("preserves the file when moving through a directory symlink to the same entry", async () => {
+  await withTempDirectory(async (directory) => {
+    const source = join(directory, "source.txt");
+    const alias = join(directory, "alias");
+    await writeFile(source, "old\n", "utf8");
+    await symlink(directory, alias, process.platform === "win32" ? "junction" : "dir");
+
+    await applyPatch(
+      patch(`*** Update File: source.txt
+*** Move to: alias/source.txt
+@@
+-old
++new`),
+      directory,
+    );
+
+    assert.equal(await readFile(join(alias, "source.txt"), "utf8"), "new\n");
+    assert.equal(await readFile(source, "utf8"), "new\n");
+  });
+});
+
+test("moves a source symlink onto its target without replacing the target with itself", async () => {
+  await withTempDirectory(async (directory) => {
+    const source = join(directory, "symlink.txt");
+    const destination = join(directory, "target.txt");
+    await writeFile(destination, "old\n", "utf8");
+    await symlink(destination, source);
+
+    await applyPatch(
+      patch(`*** Update File: symlink.txt
+*** Move to: target.txt
+@@
+-old
++new`),
+      directory,
+    );
+
+    assert.equal(await readFile(destination, "utf8"), "new\n");
+    assert.deepEqual(await readdir(directory), ["target.txt"]);
+  });
+});
+
 test("preserves the file when moving onto a symlink pointing to the source", async () => {
   await withTempDirectory(async (directory) => {
     const source = join(directory, "source.txt");

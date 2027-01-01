@@ -742,24 +742,25 @@ function assertSameState(actual: VirtualState, expected: VirtualState, path: str
   }
 }
 
-async function pathsReferToSameFile(left: string, right: string): Promise<boolean> {
-  try {
-    const [leftMetadata, rightMetadata] = await Promise.all([stat(left), stat(right)]);
-    return (
-      leftMetadata.isFile() &&
-      rightMetadata.isFile() &&
-      leftMetadata.dev === rightMetadata.dev &&
-      leftMetadata.ino === rightMetadata.ino
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
+async function shouldRenameMove(
+  { path, destination, destinationBefore }: PlannedMove,
+  getStateKey: (path: string) => Promise<string>,
+): Promise<boolean> {
+  if (destinationBefore.kind !== "file") return false;
+  const [source, target] = await Promise.all([stat(path), stat(destination)]);
+  if (source.dev !== target.dev || source.ino !== target.ino) return false;
+
+  // Replace a destination symlink, but never rename a source symlink over its own target.
+  if ((await lstat(destination)).isSymbolicLink()) return true;
+  if ((await lstat(path)).isSymbolicLink()) return false;
+
+  // Directory aliases share a canonical entry; distinct hard links only share an inode.
+  return (await getStateKey(path)) === (await getStateKey(destination));
 }
 
 async function commitOperation(
   operation: PlannedOperation,
-  caseInsensitivePaths: boolean,
+  getStateKey: (path: string) => Promise<string>,
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const throwIfAborted = () => {
@@ -774,18 +775,7 @@ async function commitOperation(
       operation.destinationBefore,
       operation.destination,
     );
-    const sameFile = await pathsReferToSameFile(operation.path, operation.destination);
-    const destinationIsSymlink = sameFile
-      ? await lstat(operation.destination)
-          .then((metadata) => metadata.isSymbolicLink())
-          .catch(() => false)
-      : false;
-    const isCaseOnlyAlias =
-      sameFile &&
-      caseInsensitivePaths &&
-      (await canonicalizePath(operation.path)).toLowerCase() ===
-        (await canonicalizePath(operation.destination)).toLowerCase();
-    if (isCaseOnlyAlias || destinationIsSymlink) {
+    if (await shouldRenameMove(operation, getStateKey)) {
       await writeFile(operation.path, operation.after, "utf8");
       await rename(operation.path, operation.destination);
     } else {
@@ -967,7 +957,7 @@ export async function applyPatch(
   }
   await withMutationQueues([...lockedPathsByKey.values()], async () => {
     for (const operation of operations) {
-      await commitOperation(operation, caseInsensitivePaths, signal);
+      await commitOperation(operation, getStateKey, signal);
     }
   });
 
