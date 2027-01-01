@@ -52,7 +52,7 @@
   },
   "dependencies": {
     "defuddle": "^0.19.6",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "linkedom": "^0.18.15",
     "unpdf": "^3.1.0"
   },
@@ -64,7 +64,7 @@
   },
   "devDependencies": {
     "@effect/language-service": "^0.87.5",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "publishConfig": {
     "access": "public"

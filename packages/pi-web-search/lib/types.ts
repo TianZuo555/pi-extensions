@@ -71,14 +71,7 @@ export type SearchProviderName =
   | "parallel"
   | "tinyfish";
 export type FetchProviderName =
-  | "firecrawl"
-  | "exa"
-  | "tavily"
-  | "ollama"
-  | "monid"
-  | "parallel"
-  | "tinyfish"
-  | "direct";
+  "firecrawl" | "exa" | "tavily" | "ollama" | "monid" | "parallel" | "tinyfish" | "direct";
 
 export interface ProviderStatus {
   name: string;

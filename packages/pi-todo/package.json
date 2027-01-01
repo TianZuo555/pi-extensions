@@ -36,7 +36,7 @@
     "check": "tsc --noEmit -p ."
   },
   "dependencies": {
-    "effect": "4.2.1"
+    "effect": "4.2.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -46,7 +46,7 @@
   },
   "devDependencies": {
     "@effect/language-service": "^0.87.5",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "publishConfig": {
     "access": "public"
