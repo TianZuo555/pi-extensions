@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -379,4 +379,68 @@ test("uses the first matching sequence like Codex apply_patch", async () => {
     );
     assert.equal(await readFile(path, "utf8"), "changed\nsame\n");
   });
+});
+
+test("matches @@ context together with *** End of File on normal updates", async () => {
+  await withTempDirectory(async (directory) => {
+    const path = join(directory, "eof-context.ts");
+    await writeFile(path, "function foo() {\n  return 1;\n}\n", "utf8");
+
+    await applyPatch(
+      patch(`*** Update File: eof-context.ts
+@@ function foo() {
+-  return 1;
++  return 2;
+ }
+*** End of File`),
+      directory,
+    );
+
+    assert.equal(await readFile(path, "utf8"), "function foo() {\n  return 2;\n}\n");
+  });
+});
+
+test("removes the source entry when moving onto a hard link of the same file", async () => {
+  await withTempDirectory(async (directory) => {
+    const source = join(directory, "source.txt");
+    const destination = join(directory, "hardlink.txt");
+    await writeFile(source, "old\n", "utf8");
+    await link(source, destination);
+
+    await applyPatch(
+      patch(`*** Update File: source.txt
+*** Move to: hardlink.txt
+@@
+-old
++new`),
+      directory,
+    );
+
+    assert.equal(await readFile(destination, "utf8"), "new\n");
+    await assert.rejects(() => stat(source), { code: "ENOENT" });
+  });
+});
+
+test("accepts Markdown code fences and trims extra spaces in file headers", () => {
+  const document = parseApplyPatch(
+    "```patch\n*** Begin Patch\n*** Add File:   trimmed.txt\n+hello\n*** End Patch\n```",
+  );
+  assert.deepEqual(document.hunks, [{ kind: "add", path: "trimmed.txt", contents: "hello\n" }]);
+});
+
+test("rejects additional chunks after *** End of File", () => {
+  assert.throws(
+    () =>
+      parseApplyPatch(
+        patch(`*** Update File: file.txt
+@@
+-a
++b
+*** End of File
+@@
+-c
++d`),
+      ),
+    /after '\*\*\* End of File'/i,
+  );
 });
