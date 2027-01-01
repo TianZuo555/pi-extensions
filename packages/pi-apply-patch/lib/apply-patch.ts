@@ -3,7 +3,7 @@ import {
   generateUnifiedPatch,
   withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
-import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const BEGIN_PATCH = "*** Begin Patch";
@@ -766,12 +766,17 @@ async function commitOperation(
       operation.destination,
     );
     const sameFile = await pathsReferToSameFile(operation.path, operation.destination);
+    const destinationIsSymlink = sameFile
+      ? await lstat(operation.destination)
+          .then((metadata) => metadata.isSymbolicLink())
+          .catch(() => false)
+      : false;
     const isCaseOnlyAlias =
       sameFile &&
       caseInsensitivePaths &&
       (await canonicalizePath(operation.path)).toLowerCase() ===
         (await canonicalizePath(operation.destination)).toLowerCase();
-    if (isCaseOnlyAlias) {
+    if (isCaseOnlyAlias || destinationIsSymlink) {
       await writeFile(operation.path, operation.after, "utf8");
       await rename(operation.path, operation.destination);
     } else {

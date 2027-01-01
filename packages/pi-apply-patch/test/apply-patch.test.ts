@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { link, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -443,4 +443,25 @@ test("rejects additional chunks after *** End of File", () => {
       ),
     /after '\*\*\* End of File'/i,
   );
+});
+
+test("preserves the file when moving onto a symlink pointing to the source", async () => {
+  await withTempDirectory(async (directory) => {
+    const source = join(directory, "source.txt");
+    const destination = join(directory, "symlink.txt");
+    await writeFile(source, "old\n", "utf8");
+    await symlink(source, destination);
+
+    await applyPatch(
+      patch(`*** Update File: source.txt
+*** Move to: symlink.txt
+@@
+-old
++new`),
+      directory,
+    );
+
+    assert.equal(await readFile(destination, "utf8"), "new\n");
+    await assert.rejects(() => stat(source), { code: "ENOENT" });
+  });
 });
