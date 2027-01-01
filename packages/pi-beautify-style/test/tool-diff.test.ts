@@ -25,6 +25,7 @@ initTheme("dark");
 import {
 	DEFAULT_TOOL_DISPLAY_CONFIG,
 	installWriteOverride,
+	observeExternalWrites,
 	ownsWriteTool,
 	renderRichToolResult,
 	WriteExecutionMetadataStore,
@@ -737,7 +738,7 @@ function restoreBuiltinWriteOwnership(): void {
 	} as any);
 }
 
-test("external write owner disables rich diff instead of degrading every card", () => {
+test("external write without a snapshot falls back to the original result", () => {
 	const registered: unknown[] = [];
 	const notices: string[] = [];
 	const store = new WriteExecutionMetadataStore();
@@ -785,4 +786,53 @@ test("external write owner disables rich diff instead of degrading every card", 
 		),
 		undefined,
 	);
+});
+
+test("Oppi keeps write execution while TUI renders the pre-write snapshot", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "oppi-write-"));
+	const events = new Map<string, Function>();
+	const pi = {
+		on: (name: string, handler: Function) => events.set(name, handler),
+		getAllTools: () => [
+			{ name: "write", sourceInfo: { source: "git", path: "oppi/extension/oppi.ts" } },
+		],
+		registerTool: () => assert.fail("must not replace Oppi"),
+	} as any;
+	const store = new WriteExecutionMetadataStore();
+	const ctx = { cwd, mode: "tui", hasUI: true };
+	const input = { path: "file.txt", content: "new\n" };
+	const event = { toolCallId: "w", toolName: "write", input };
+	try {
+		observeExternalWrites(pi, store);
+		installWriteOverride(pi, store);
+		const call = events.get("tool_call")!;
+		await call(event, { ...ctx, mode: "print" });
+		assert.equal(store.get("w"), undefined);
+		await call(event, ctx);
+		assert.equal(store.get("w")?.fileExistedBeforeWrite, false);
+		events.get("tool_execution_end")!({ ...event, isError: true });
+		assert.equal(store.get("w"), undefined);
+
+		const file = join(cwd, input.path);
+		await writeFile(file, "old\n");
+		assert.equal(await call(event, ctx), undefined);
+		assert.equal(await readFile(file, "utf8"), "old\n");
+		await writeFile(file, input.content);
+		events.get("tool_execution_end")!({ ...event, isError: false });
+		const diff = renderRichToolResult(
+			"write",
+			{ content: [{ type: "text", text: "Wrote file.txt (1 line, 4 bytes)." }] },
+			{ expanded: true },
+			theme,
+			{ toolCallId: "w", args: input },
+			store,
+		);
+		const text = output(diff).join("\n");
+		assert.match(text, /overwritten/);
+		assert.match(text, /old/);
+		assert.match(text, /new/);
+	} finally {
+		restoreBuiltinWriteOwnership();
+		await rm(cwd, { recursive: true, force: true });
+	}
 });

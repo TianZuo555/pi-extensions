@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { createWriteToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import {
@@ -7,7 +9,11 @@ import {
 } from "./diff-renderer.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG } from "../../../config/config.ts";
 import { patchRegistry, WRITE_OWNERSHIP_SLOT } from "../../../utils/patch-keys.ts";
-import { executeWriteWithMetadata, WriteExecutionMetadataStore } from "./write-execution.ts";
+import {
+	capturePreviousContent,
+	executeWriteWithMetadata,
+	WriteExecutionMetadataStore,
+} from "./write-execution.ts";
 
 function resultText(result: any): string {
 	const blocks = Array.isArray(result?.content) ? result.content : [];
@@ -60,11 +66,10 @@ export function renderRichToolResult(
 		);
 	}
 	if (toolName !== "write") return undefined;
-	// 让位点：write 归其他扩展时不提供富 diff，交回普通结果行。
-	if (!ownsWriteTool()) return undefined;
-
 	const metadata = writeMetadata.get(context?.toolCallId);
 	if (!metadata) {
+		// 第三方工具可能不是本地文件写入；没有快照时保留原结果。
+		if (!ownsWriteTool()) return undefined;
 		return unavailableComponent("execution metadata is unavailable", theme);
 	}
 	if (metadata.diffUnavailableReason) {
@@ -104,10 +109,25 @@ function writeOwnership(): WriteOwnershipState {
 	return patchRegistry.ensure<WriteOwnershipState>(WRITE_OWNERSHIP_SLOT, () => ({}));
 }
 
-/**
- * write 是否由本插件执行。只有注册过 write override 才有执行元数据，
- * 否则渲染层要放行给普通结果行，避免每张卡降级成 "diff unavailable"。
- */
+/** 第三方（如 Oppi）负责执行时，只在 Pi 等待的 tool_call 阶段读取旧内容。 */
+export function observeExternalWrites(pi: ExtensionAPI, store: WriteExecutionMetadataStore): void {
+	pi.on("tool_call", async (event, ctx) => {
+		if (event.toolName !== "write" || ctx.mode !== "tui" || !ctx.hasUI || ownsWriteTool()) return;
+		const { path, content } = event.input;
+		store.delete(event.toolCallId);
+		if (typeof path !== "string" || !path || typeof content !== "string") return;
+		// 与 Pi 内置 write 的路径展开保持一致。
+		const local = path.replace(/^@/, "").replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
+		const homeRelative = local.startsWith("~/") || (process.platform === "win32" && local.startsWith("~\\"));
+		const absolute = homeRelative ? join(homedir(), local.slice(2)) : resolve(ctx.cwd, local);
+		const snapshot = await capturePreviousContent(absolute);
+		if (!snapshot.diffUnavailableReason) store.set(event.toolCallId, snapshot);
+	});
+	pi.on("tool_execution_end", (event) => {
+		if (event.toolName === "write" && event.isError) store.delete(event.toolCallId);
+	});
+}
+
 export function ownsWriteTool(): boolean {
 	return writeOwnership().owned !== false;
 }
@@ -152,7 +172,7 @@ export function installWriteOverride(
 	const state = writeOwnership();
 	const external = externalWriteOwner(registeredWriteSource(pi), state);
 	if (external) {
-		// 让位：执行与 diff 都归对方，渲染层据 owned=false 走普通结果行。
+		// 让位：第三方执行 write，渲染层只使用事件快照。
 		state.owned = false;
 		state.registeredPath = undefined;
 		onExternalOwner?.(external);
